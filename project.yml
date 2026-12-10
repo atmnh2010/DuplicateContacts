@@ -22,14 +22,16 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: منظّف جهات الاتصال
-        CFBundleShortVersionString: "2.0"
-        CFBundleVersion: "2"
-        NSContactsUsageDescription: يحتاج منظّف جهات الاتصال إلى الوصول لجهات اتصالك لعرضها واكتشاف المكرر منها وحذفه بطلبك. تبقى بياناتك على جهازك ولا تُرسل إلى أي جهة.
+        CFBundleShortVersionString: "2.1"
+        CFBundleVersion: "3"
+        UILaunchScreen:
+          UIColorName: AccentColor
+        NSContactsUsageDescription: يحتاج منظّف جهات الاتصال إلى الوصول لجهات اتصالك لعرضها واكتشاف المكرر منها ودمجه أو حذفه بطلبك. تبقى بياناتك على جهازك ولا تُرسل إلى أي جهة.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.duplicatecontacts
-        MARKETING_VERSION: "2.0"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "2.1"
+        CURRENT_PROJECT_VERSION: "3"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: "NO"

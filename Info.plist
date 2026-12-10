@@ -17,20 +17,23 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.0</string>
+	<string>2.1</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSContactsUsageDescription</key>
-	<string>يحتاج منظّف جهات الاتصال إلى الوصول لجهات اتصالك لعرضها واكتشاف المكرر منها وحذفه بطلبك. تبقى بياناتك على جهازك ولا تُرسل إلى أي جهة.</string>
+	<string>يحتاج منظّف جهات الاتصال إلى الوصول لجهات اتصالك لعرضها واكتشاف المكرر منها ودمجه أو حذفه بطلبك. تبقى بياناتك على جهازك ولا تُرسل إلى أي جهة.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
-	<key>UILaunchStoryboardName</key>
-	<string></string>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>AccentColor</string>
+	</dict>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

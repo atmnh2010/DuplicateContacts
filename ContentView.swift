@@ -3,7 +3,22 @@ import Foundation
 import Contacts
 import UIKit
 
-// التطبيق الجديد: النماذج ومدير جهات الاتصال والواجهة في ملف واحد لتسهيل الرفع.
+// منظّف جهات الاتصال 2.1: النماذج ومدير جهات الاتصال والواجهة في ملف واحد لتسهيل الرفع.
+// الجديد في 2.1: ملء الشاشة، تصميم محدّث، ودمج جهات الاتصال (مجموعات مكررة ودمج يدوي).
+
+// MARK: - ألوان العلامة
+
+extension Color {
+    static let brandTeal = Color(red: 0.00, green: 0.58, blue: 0.66)
+    static let brandBlue = Color(red: 0.10, green: 0.42, blue: 0.85)
+    static let brandGradient = LinearGradient(
+        colors: [Color.brandTeal, Color.brandBlue],
+        startPoint: .topTrailing,
+        endPoint: .bottomLeading
+    )
+}
+
+// MARK: - النماذج
 
 /// نسخة مبسّطة وآمنة للعرض من جهة اتصال واحدة.
 struct ContactItem: Identifiable, Hashable {
@@ -16,6 +31,9 @@ struct ContactItem: Identifiable, Hashable {
     let emails: [String]
     /// درجة اكتمال البيانات: كلما زادت كانت الجهة أنسب للاحتفاظ بها.
     let completenessScore: Int
+    /// مفاتيح بحث محسوبة مسبقاً حتى لا تتجمد الواجهة مع آلاف الجهات.
+    let searchName: String
+    let phoneKeys: [String]
 
     var fullName: String {
         let name = [givenName, familyName]
@@ -38,6 +56,20 @@ struct ContactItem: Identifiable, Hashable {
         if !organizationName.isEmpty { bits.append(organizationName) }
         if !jobTitle.isEmpty { bits.append(jobTitle) }
         return bits.joined(separator: " • ")
+    }
+
+    /// لون أفاتار ثابت لكل اسم.
+    var avatarColors: [Color] {
+        let palettes: [[Color]] = [
+            [Color(red: 0.00, green: 0.58, blue: 0.66), Color(red: 0.10, green: 0.42, blue: 0.85)],
+            [Color(red: 0.55, green: 0.35, blue: 0.85), Color(red: 0.85, green: 0.30, blue: 0.60)],
+            [Color(red: 0.95, green: 0.55, blue: 0.15), Color(red: 0.90, green: 0.30, blue: 0.25)],
+            [Color(red: 0.15, green: 0.70, blue: 0.40), Color(red: 0.00, green: 0.58, blue: 0.66)],
+            [Color(red: 0.85, green: 0.65, blue: 0.10), Color(red: 0.95, green: 0.45, blue: 0.15)],
+            [Color(red: 0.25, green: 0.45, blue: 0.90), Color(red: 0.45, green: 0.30, blue: 0.85)]
+        ]
+        let seed = fullName.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+        return palettes[abs(seed) % palettes.count]
     }
 }
 
@@ -62,8 +94,24 @@ struct DuplicateGroup: Identifiable {
     var suggestedKeepID: String? { contacts.first?.id }
 }
 
-/// مسؤول عن إذن جهات الاتصال وجلبها واكتشاف المكرر وحذفه.
-/// كل الحذف يمر بتأكيد صريح من المستخدم في الواجهة قبل استدعاء `deleteSelectedDuplicates()`.
+enum MergeError: LocalizedError {
+    case primaryNotFound
+    case noOtherContacts
+
+    var errorDescription: String? {
+        switch self {
+        case .primaryNotFound:
+            return "تعذّر العثور على الجهة الأساسية، ربما حُذفت أو تغيّرت. حدّث القائمة وحاول مجدداً."
+        case .noOtherContacts:
+            return "لا توجد جهات أخرى لدمجها."
+        }
+    }
+}
+
+// MARK: - مدير جهات الاتصال
+
+/// مسؤول عن إذن جهات الاتصال وجلبها واكتشاف المكرر وحذفه ودمجه.
+/// كل حذف أو دمج يمر بتأكيد صريح من المستخدم في الواجهة قبل التنفيذ.
 @MainActor
 final class ContactsManager: ObservableObject {
 
@@ -75,14 +123,16 @@ final class ContactsManager: ObservableObject {
     @Published var keepSelection: [String: String] = [:]
     @Published private(set) var isLoading = false
     @Published private(set) var isDeleting = false
+    @Published private(set) var isMerging = false
     @Published var errorMessage: String?
 
     private let store = CNContactStore()
 
     var totalCount: Int { contacts.count }
     var duplicateGroupCount: Int { duplicateGroups.count }
+    var isBusy: Bool { isLoading || isDeleting || isMerging }
 
-    /// عدد الجهات التي ستُحذف فعلياً حسب الاختيارات الحالية.
+    /// عدد الجهات التي ستُحذف أو تُدمج فعلياً حسب الاختيارات الحالية.
     var deletableCount: Int {
         duplicateGroups.reduce(0) { sum, group in
             sum + max(group.contacts.count - 1, 0)
@@ -91,6 +141,10 @@ final class ContactsManager: ObservableObject {
 
     var isAuthorized: Bool {
         authorizationStatus == .authorized
+    }
+
+    func keptID(for group: DuplicateGroup) -> String? {
+        keepSelection[group.id] ?? group.suggestedKeepID
     }
 
     // MARK: - دورة الحياة والإذن
@@ -197,6 +251,15 @@ final class ContactsManager: ObservableObject {
         score += contact.urlAddresses.count
         if contact.imageDataAvailable { score += 2 }
 
+        let displayName: String = {
+            let name = [contact.givenName, contact.familyName]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            if !name.isEmpty { return name }
+            return contact.organizationName
+        }()
+
         return ContactItem(
             id: contact.identifier,
             givenName: contact.givenName,
@@ -205,7 +268,9 @@ final class ContactsManager: ObservableObject {
             jobTitle: contact.jobTitle,
             phones: phones,
             emails: emails,
-            completenessScore: score
+            completenessScore: score,
+            searchName: normalizeName(displayName),
+            phoneKeys: phones.map { normalizePhone($0) }
         )
     }
 
@@ -266,13 +331,11 @@ final class ContactsManager: ObservableObject {
             if ra != rb { parent[rb] = ra }
         }
 
-        // فهارس المفاتيح -> أرقام الجهات، وسبب كل مفتاح.
         var keyOwners: [String: [Int]] = [:]
         var keyReason: [String: DuplicateReason] = [:]
 
         for (index, contact) in contacts.enumerated() {
-            for phone in contact.phones {
-                let key = normalizePhone(phone)
+            for key in contact.phoneKeys {
                 guard key.count >= 7 else { continue }
                 keyOwners["p:\(key)", default: []].append(index)
                 keyReason["p:\(key)"] = .phone
@@ -283,7 +346,7 @@ final class ContactsManager: ObservableObject {
                 keyOwners["e:\(key)", default: []].append(index)
                 keyReason["e:\(key)"] = .email
             }
-            let name = normalizeName(contact.fullName)
+            let name = contact.searchName
             // نتجاهل الأسماء الفارغة/العامة حتى لا نجمع كل "بدون اسم" معاً.
             if name.count >= 3, name != normalizeName("بدون اسم") {
                 keyOwners["n:\(name)", default: []].append(index)
@@ -292,7 +355,6 @@ final class ContactsManager: ObservableObject {
         }
 
         for (_, owners) in keyOwners where owners.count > 1 {
-            // نفس الجهة قد تكرر الرقم نفسه داخل بطاقتها؛ نأخذ الفهارس الفريدة.
             let unique = Array(Set(owners))
             guard unique.count > 1 else { continue }
             for other in unique.dropFirst() { union(unique[0], other) }
@@ -303,7 +365,6 @@ final class ContactsManager: ObservableObject {
             membersByRoot[find(index), default: []].append(index)
         }
 
-        // أسباب كل مجموعة تُحسب بعد اكتمال الدمج، حتى لا تضيع عند تغيّر الجذر.
         var reasonsByRoot: [Int: Set<DuplicateReason>] = [:]
         for (key, owners) in keyOwners where owners.count > 1 {
             let unique = Array(Set(owners))
@@ -319,7 +380,6 @@ final class ContactsManager: ObservableObject {
                 }
                 return $0.fullName < $1.fullName
             }
-            // الأسباب قد تكون سُجلت على جذر سابق قبل الدمج؛ نجمع أسباب كل الأعضاء.
             var reasons = reasonsByRoot[root] ?? []
             for member in members {
                 if let extra = reasonsByRoot[find(member)] {
@@ -345,11 +405,11 @@ final class ContactsManager: ObservableObject {
     /// لا تُستدعى إلا بعد تأكيد صريح من المستخدم في الواجهة.
     /// يعيد (عدد المحذوف، عدد الفاشل).
     func deleteSelectedDuplicates() async -> (deleted: Int, failed: Int) {
-        guard isAuthorized, !isDeleting else { return (0, 0) }
+        guard isAuthorized, !isBusy else { return (0, 0) }
 
         var idsToDelete: [String] = []
         for group in duplicateGroups {
-            let keepID = keepSelection[group.id] ?? group.suggestedKeepID
+            let keepID = keptID(for: group)
             for contact in group.contacts where contact.id != keepID {
                 idsToDelete.append(contact.id)
             }
@@ -389,7 +449,250 @@ final class ContactsManager: ObservableObject {
         await loadContacts()
         return result
     }
+
+    // MARK: - الدمج
+
+    /// يدمج مجموعة مكررة واحدة في الجهة المختارة للاحتفاظ بها.
+    /// يعيد (نجح؟، عدد الجهات التي أُزيلت بعد نقل بياناتها).
+    func mergeGroup(_ group: DuplicateGroup) async -> (success: Bool, removed: Int) {
+        guard let keepID = keptID(for: group) else { return (false, 0) }
+        return await mergeContacts(ids: group.contacts.map(\.id), keepID: keepID)
+    }
+
+    /// يدمج كل المجموعات المكررة، كل مجموعة في جهتها المختارة.
+    /// يعيد (عدد المجموعات المدمجة، عدد الجهات المزالة، عدد المجموعات الفاشلة).
+    func mergeAllGroups() async -> (groups: Int, removed: Int, failed: Int) {
+        guard isAuthorized, !isBusy, !duplicateGroups.isEmpty else { return (0, 0, 0) }
+        let snapshot = duplicateGroups.map { group in
+            (ids: group.contacts.map(\.id), keepID: keptID(for: group) ?? "")
+        }.filter { !$0.keepID.isEmpty }
+
+        isMerging = true
+        defer { isMerging = false }
+
+        let result: (Int, Int, Int) = await Task.detached(priority: .userInitiated) {
+            var mergedGroups = 0
+            var removed = 0
+            var failed = 0
+            for entry in snapshot {
+                do {
+                    removed += try Self.performMerge(ids: entry.ids, keepID: entry.keepID)
+                    mergedGroups += 1
+                } catch {
+                    failed += 1
+                }
+            }
+            return (mergedGroups, removed, failed)
+        }.value
+
+        await loadContacts()
+        return result
+    }
+
+    /// دمج يدوي: يدمج الجهات المحددة في الجهة الأساسية keepID.
+    func mergeContacts(ids: [String], keepID: String) async -> (success: Bool, removed: Int) {
+        guard isAuthorized, !isBusy, ids.count > 1, ids.contains(keepID) else {
+            return (false, 0)
+        }
+        isMerging = true
+        defer { isMerging = false }
+
+        do {
+            let removed = try await Task.detached(priority: .userInitiated) {
+                try Self.performMerge(ids: ids, keepID: keepID)
+            }.value
+            await loadContacts()
+            return (true, removed)
+        } catch {
+            errorMessage = "تعذّر الدمج: \(error.localizedDescription)"
+            await loadContacts()
+            return (false, 0)
+        }
+    }
+
+    /// مفاتيح الجلب الكاملة اللازمة للدمج (بدون CNContactNoteKey لأنه يحتاج entitlement خاصاً).
+    private nonisolated static var mergeFetchKeys: [CNKeyDescriptor] {
+        [
+            CNContactIdentifierKey as CNKeyDescriptor,
+            CNContactNamePrefixKey as CNKeyDescriptor,
+            CNContactGivenNameKey as CNKeyDescriptor,
+            CNContactMiddleNameKey as CNKeyDescriptor,
+            CNContactFamilyNameKey as CNKeyDescriptor,
+            CNContactPreviousFamilyNameKey as CNKeyDescriptor,
+            CNContactNameSuffixKey as CNKeyDescriptor,
+            CNContactNicknameKey as CNKeyDescriptor,
+            CNContactPhoneticGivenNameKey as CNKeyDescriptor,
+            CNContactPhoneticMiddleNameKey as CNKeyDescriptor,
+            CNContactPhoneticFamilyNameKey as CNKeyDescriptor,
+            CNContactOrganizationNameKey as CNKeyDescriptor,
+            CNContactDepartmentNameKey as CNKeyDescriptor,
+            CNContactJobTitleKey as CNKeyDescriptor,
+            CNContactPhoneNumbersKey as CNKeyDescriptor,
+            CNContactEmailAddressesKey as CNKeyDescriptor,
+            CNContactPostalAddressesKey as CNKeyDescriptor,
+            CNContactUrlAddressesKey as CNKeyDescriptor,
+            CNContactDatesKey as CNKeyDescriptor,
+            CNContactBirthdayKey as CNKeyDescriptor,
+            CNContactSocialProfilesKey as CNKeyDescriptor,
+            CNContactInstantMessageAddressesKey as CNKeyDescriptor,
+            CNContactImageDataKey as CNKeyDescriptor,
+            CNContactImageDataAvailableKey as CNKeyDescriptor
+        ]
+    }
+
+    /// تنفيذ الدمج فعلياً: جلب نسخ كاملة، نقل البيانات إلى الأساسية،
+    /// ثم تحديثها وحذف الباقي في CNSaveRequest واحد.
+    /// يعيد عدد الجهات المحذوفة بعد الدمج.
+    private nonisolated static func performMerge(ids: [String], keepID: String) throws -> Int {
+        let store = CNContactStore()
+        let predicate = CNContact.predicateForContacts(withIdentifiers: ids)
+        let fetched = try store.unifiedContacts(matching: predicate, keysToFetch: mergeFetchKeys)
+
+        guard let primarySource = fetched.first(where: { $0.identifier == keepID }),
+              let primary = primarySource.mutableCopy() as? CNMutableContact else {
+            throw MergeError.primaryNotFound
+        }
+        let others = fetched.filter { $0.identifier != keepID }
+        guard !others.isEmpty else { throw MergeError.noOtherContacts }
+
+        for other in others {
+            // الحقول النصية: نملأ الفارغ فقط حتى لا نطمس بيانات الأساسية.
+            if primary.namePrefix.isEmpty { primary.namePrefix = other.namePrefix }
+            if primary.givenName.isEmpty { primary.givenName = other.givenName }
+            if primary.middleName.isEmpty { primary.middleName = other.middleName }
+            if primary.familyName.isEmpty { primary.familyName = other.familyName }
+            if primary.previousFamilyName.isEmpty { primary.previousFamilyName = other.previousFamilyName }
+            if primary.nameSuffix.isEmpty { primary.nameSuffix = other.nameSuffix }
+            if primary.nickname.isEmpty { primary.nickname = other.nickname }
+            if primary.phoneticGivenName.isEmpty { primary.phoneticGivenName = other.phoneticGivenName }
+            if primary.phoneticMiddleName.isEmpty { primary.phoneticMiddleName = other.phoneticMiddleName }
+            if primary.phoneticFamilyName.isEmpty { primary.phoneticFamilyName = other.phoneticFamilyName }
+            if primary.organizationName.isEmpty { primary.organizationName = other.organizationName }
+            if primary.departmentName.isEmpty { primary.departmentName = other.departmentName }
+            if primary.jobTitle.isEmpty { primary.jobTitle = other.jobTitle }
+            if primary.birthday == nil { primary.birthday = other.birthday }
+            if primary.imageData == nil, let imageData = other.imageData {
+                primary.imageData = imageData
+            }
+
+            // الأرقام: بدون تكرار بعد التطبيع.
+            var phoneKeys = Set(primary.phoneNumbers.map { normalizePhone($0.value.stringValue) })
+            for labeled in other.phoneNumbers {
+                let key = normalizePhone(labeled.value.stringValue)
+                if !phoneKeys.contains(key) {
+                    primary.phoneNumbers.append(
+                        CNLabeledValue(label: labeled.label, value: labeled.value)
+                    )
+                    phoneKeys.insert(key)
+                }
+            }
+
+            // البريد: بدون تكرار.
+            var emailKeys = Set(primary.emailAddresses.map { normalizeEmail($0.value as String) })
+            for labeled in other.emailAddresses {
+                let key = normalizeEmail(labeled.value as String)
+                if !emailKeys.contains(key) {
+                    primary.emailAddresses.append(
+                        CNLabeledValue(label: labeled.label, value: labeled.value)
+                    )
+                    emailKeys.insert(key)
+                }
+            }
+
+            // الروابط: بدون تكرار.
+            var urlKeys = Set(primary.urlAddresses.map {
+                ($0.value as String).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            })
+            for labeled in other.urlAddresses {
+                let key = (labeled.value as String)
+                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !urlKeys.contains(key) {
+                    primary.urlAddresses.append(
+                        CNLabeledValue(label: labeled.label, value: labeled.value)
+                    )
+                    urlKeys.insert(key)
+                }
+            }
+
+            // العناوين البريدية: مقارنة بالنص المنسّق.
+            func postalSignature(_ address: CNPostalAddress) -> String {
+                CNPostalAddressFormatter.string(from: address, style: .mailingAddress)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+            }
+            var postalKeys = Set(primary.postalAddresses.map { postalSignature($0.value) })
+            for labeled in other.postalAddresses {
+                let key = postalSignature(labeled.value)
+                if !postalKeys.contains(key),
+                   let copied = labeled.value.copy() as? CNPostalAddress {
+                    primary.postalAddresses.append(
+                        CNLabeledValue(label: labeled.label, value: copied)
+                    )
+                    postalKeys.insert(key)
+                }
+            }
+
+            // التواريخ (ذكرى سنوية وغيرها): التسمية + اليوم/الشهر/السنة.
+            func dateSignature(label: String?, _ components: DateComponents) -> String {
+                "\(label ?? "")|\(components.year ?? 0)|\(components.month ?? 0)|\(components.day ?? 0)"
+            }
+            var dateKeys = Set(primary.dates.map { dateSignature(label: $0.label, $0.value) })
+            for labeled in other.dates {
+                let key = dateSignature(label: labeled.label, labeled.value)
+                if !dateKeys.contains(key) {
+                    primary.dates.append(
+                        CNLabeledValue(label: labeled.label, value: labeled.value)
+                    )
+                    dateKeys.insert(key)
+                }
+            }
+
+            // الحسابات الاجتماعية: الخدمة + اسم المستخدم.
+            var socialKeys = Set(primary.socialProfiles.map {
+                "\($0.value.service.lowercased())|\($0.value.username.lowercased())"
+            })
+            for labeled in other.socialProfiles {
+                let key = "\(labeled.value.service.lowercased())|\(labeled.value.username.lowercased())"
+                if !socialKeys.contains(key),
+                   let copied = labeled.value.copy() as? CNSocialProfile {
+                    primary.socialProfiles.append(
+                        CNLabeledValue(label: labeled.label, value: copied)
+                    )
+                    socialKeys.insert(key)
+                }
+            }
+
+            // حسابات المراسلة الفورية: الخدمة + اسم المستخدم.
+            var imKeys = Set(primary.instantMessageAddresses.map {
+                "\($0.value.service.lowercased())|\($0.value.username.lowercased())"
+            })
+            for labeled in other.instantMessageAddresses {
+                let key = "\(labeled.value.service.lowercased())|\(labeled.value.username.lowercased())"
+                if !imKeys.contains(key),
+                   let copied = labeled.value.copy() as? CNInstantMessageAddress {
+                    primary.instantMessageAddresses.append(
+                        CNLabeledValue(label: labeled.label, value: copied)
+                    )
+                    imKeys.insert(key)
+                }
+            }
+        }
+
+        let request = CNSaveRequest()
+        request.update(primary)
+        var removed = 0
+        for other in others {
+            if let mutable = other.mutableCopy() as? CNMutableContact {
+                request.delete(mutable)
+                removed += 1
+            }
+        }
+        try store.execute(request)
+        return removed
+    }
 }
+
+// MARK: - الواجهة الرئيسية
 
 struct ContentView: View {
     @StateObject private var manager = ContactsManager()
@@ -402,7 +705,7 @@ struct ContentView: View {
             case .notDetermined:
                 PermissionView(
                     title: "إذن جهات الاتصال",
-                    message: "يحتاج التطبيق إلى إذن الوصول لجهات اتصالك لعرضها واكتشاف المكرر منها. لا تُرسل أي بيانات خارج جهازك.",
+                    message: "يحتاج التطبيق إلى إذن الوصول لجهات اتصالك لعرضها واكتشاف المكرر منها ودمجه. لا تُرسل أي بيانات خارج جهازك.",
                     buttonTitle: "السماح بالوصول"
                 ) {
                     Task { await manager.requestAccess() }
@@ -427,6 +730,9 @@ struct ContentView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .tint(.brandTeal)
         .task { await manager.start() }
         .alert("حدث خطأ", isPresented: Binding(
             get: { manager.errorMessage != nil },
@@ -448,7 +754,32 @@ struct ContentView: View {
     }
 }
 
-// MARK: - شاشة الإذن / الحالات الفارغة
+// MARK: - مكوّنات مشتركة
+
+struct AvatarView: View {
+    let contact: ContactItem
+    var size: CGFloat = 48
+    var ringColor: Color? = nil
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(LinearGradient(colors: contact.avatarColors,
+                                     startPoint: .topTrailing,
+                                     endPoint: .bottomLeading))
+            Text(contact.initials)
+                .font(.system(size: size * 0.38, weight: .bold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .overlay {
+            if let ringColor {
+                Circle().stroke(ringColor, lineWidth: 2.5)
+            }
+        }
+        .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+    }
+}
 
 struct PermissionView: View {
     let title: String
@@ -457,18 +788,33 @@ struct PermissionView: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "person.crop.circle.badge.questionmark")
-                .font(.system(size: 56))
-                .foregroundStyle(.secondary)
-            Text(title).font(.title2.bold())
+        VStack(spacing: 18) {
+            Spacer()
+            ZStack {
+                Circle().fill(Color.brandGradient)
+                    .frame(width: 104, height: 104)
+                    .shadow(color: Color.brandTeal.opacity(0.4), radius: 16, y: 8)
+                Image(systemName: "person.2.fill")
+                    .font(.system(size: 44))
+                    .foregroundStyle(.white)
+            }
+            Text(title).font(.title.bold())
             Text(message)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
-            Button(buttonTitle, action: action)
-                .buttonStyle(.borderedProminent)
+                .padding(.horizontal, 8)
+            Button(action: action) {
+                Text(buttonTitle)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.brandTeal)
+            Spacer()
         }
-        .padding(24)
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -478,17 +824,58 @@ struct EmptyStateView: View {
     let message: String
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.system(size: 48))
-                .foregroundStyle(.secondary)
-            Text(title).font(.headline)
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(Color.brandTeal.opacity(0.14))
+                    .frame(width: 92, height: 92)
+                Image(systemName: systemImage)
+                    .font(.system(size: 42))
+                    .foregroundStyle(Color.brandGradient)
+            }
+            Text(title).font(.title3.bold())
             Text(message)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
+        .padding(.vertical, 36)
+        .padding(.horizontal, 20)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: .black.opacity(0.06), radius: 10, y: 4)
+    }
+}
+
+struct StatCard: View {
+    let title: String
+    let value: Int
+    let systemImage: String
+    let color: Color
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Circle().fill(color.opacity(0.15)).frame(width: 42, height: 42)
+                Image(systemName: systemImage)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(color)
+            }
+            Text("\(value)")
+                .font(.title2.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
+        .padding(.horizontal, 6)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: .black.opacity(0.06), radius: 8, y: 3)
     }
 }
 
@@ -497,65 +884,51 @@ struct EmptyStateView: View {
 struct DuplicatesView: View {
     @ObservedObject var manager: ContactsManager
     @State private var showDeleteConfirmation = false
+    @State private var showMergeAllConfirmation = false
+    @State private var groupToMerge: DuplicateGroup?
     @State private var resultMessage: String?
+    @State private var resultTitle = "النتيجة"
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    HStack(spacing: 12) {
-                        StatCard(title: "كل الجهات", value: manager.totalCount,
-                                 systemImage: "person.crop.rectangle.stack")
-                        StatCard(title: "مجموعات مكررة", value: manager.duplicateGroupCount,
-                                 systemImage: "person.2.fill")
-                        StatCard(title: "ستُحذف", value: manager.deletableCount,
-                                 systemImage: "trash")
-                    }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
-                    .listRowBackground(Color.clear)
-                }
+            ScrollView {
+                VStack(spacing: 18) {
+                    headerCard
+                    statsRow
 
-                if manager.isLoading {
-                    Section {
-                        HStack {
+                    if manager.isLoading && manager.contacts.isEmpty {
+                        VStack(spacing: 12) {
                             ProgressView()
                             Text("جارٍ قراءة جهات الاتصال…")
+                                .foregroundStyle(.secondary)
                         }
-                    }
-                } else if manager.duplicateGroups.isEmpty {
-                    Section {
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 44)
+                    } else if manager.duplicateGroups.isEmpty {
                         EmptyStateView(
                             systemImage: "checkmark.seal.fill",
                             title: "لا يوجد مكرر",
-                            message: "لم نجد جهات اتصال مكررة بنفس الرقم أو البريد أو الاسم. جهات اتصالك نظيفة."
+                            message: "لم نجد جهات اتصال مكررة بنفس الرقم أو البريد أو الاسم. جهات اتصالك نظيفة، وتقدر تدمج أي جهتين يدوياً من تبويب «كل الجهات»."
                         )
-                    }
-                } else {
-                    Section {
-                        Text("اخترنا تلقائياً الاحتفاظ بالجهة الأكمل بيانات في كل مجموعة. اضغط أي جهة أخرى لتغيير الاختيار قبل الحذف.")
+                    } else {
+                        Text("اخترنا تلقائياً الجهة الأكمل بيانات في كل مجموعة لتكون الأساسية. اضغط أي جهة أخرى لتغييرها، ثم ادمج المجموعة لنقل كل البيانات إليها، أو احذف المكرر مباشرة.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                    }
-                    ForEach(manager.duplicateGroups) { group in
-                        Section {
-                            ForEach(group.contacts) { contact in
-                                ContactRow(
-                                    contact: contact,
-                                    isKept: keptID(for: group) == contact.id,
-                                    isSuggested: group.suggestedKeepID == contact.id
-                                )
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    manager.keepSelection[group.id] = contact.id
-                                }
-                            }
-                        } header: {
-                            Text("\(group.contacts.first?.fullName ?? "") — \(group.reasonText) (\(group.contacts.count))")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        ForEach(manager.duplicateGroups) { group in
+                            groupCard(group)
                         }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                // حشوة سفلية حتى لا يغطي شريط الإجراءات أو التبويب المحتوى.
+                .padding(.bottom, 28)
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("منظّف جهات الاتصال")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -563,27 +936,12 @@ struct DuplicatesView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .disabled(manager.isLoading || manager.isDeleting)
+                    .disabled(manager.isBusy)
                 }
             }
             .safeAreaInset(edge: .bottom) {
                 if manager.deletableCount > 0 {
-                    Button(role: .destructive) {
-                        showDeleteConfirmation = true
-                    } label: {
-                        if manager.isDeleting {
-                            ProgressView()
-                        } else {
-                            Text("حذف \(manager.deletableCount) جهة مكررة")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .disabled(manager.isDeleting)
-                    .padding()
-                    .background(.ultraThinMaterial)
+                    actionBar
                 }
             }
             .confirmationDialog(
@@ -594,6 +952,7 @@ struct DuplicatesView: View {
                 Button("حذف \(manager.deletableCount) جهة نهائياً", role: .destructive) {
                     Task {
                         let result = await manager.deleteSelectedDuplicates()
+                        resultTitle = "نتيجة الحذف"
                         if result.failed == 0 {
                             resultMessage = "تم حذف \(result.deleted) جهة مكررة بنجاح."
                         } else {
@@ -603,9 +962,52 @@ struct DuplicatesView: View {
                 }
                 Button("إلغاء", role: .cancel) {}
             } message: {
-                Text("سيُحتفظ بجهة واحدة من كل مجموعة (المحددة بالأخضر) وتُحذف البقية نهائياً من جهازك وحساباتك المتزامنة. يُنصح بأخذ نسخة احتياطية قبل المتابعة. لا يمكن التراجع عن الحذف.")
+                Text("سيُحتفظ بجهة واحدة من كل مجموعة (المحددة بالأخضر) وتُحذف البقية نهائياً دون نقل بياناتها. إذا أردت الاحتفاظ بالأرقام والبريد فاستخدم الدمج بدلاً من الحذف. يُنصح بأخذ نسخة احتياطية قبل المتابعة.")
             }
-            .alert("نتيجة الحذف", isPresented: Binding(
+            .confirmationDialog(
+                "دمج كل المجموعات المكررة؟",
+                isPresented: $showMergeAllConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("دمج \(manager.duplicateGroupCount) مجموعة") {
+                    Task {
+                        let result = await manager.mergeAllGroups()
+                        resultTitle = "نتيجة الدمج"
+                        if result.failed == 0 {
+                            resultMessage = "تم دمج \(result.groups) مجموعة بنجاح، وأُزيلت \(result.removed) جهة بعد نقل بياناتها إلى الجهات الأساسية."
+                        } else {
+                            resultMessage = "تم دمج \(result.groups) مجموعة وإزالة \(result.removed) جهة، وتعذّر دمج \(result.failed) مجموعة. قد تكون بعض الجهات من حساب لا يسمح بالتعديل."
+                        }
+                    }
+                }
+                Button("إلغاء", role: .cancel) {}
+            } message: {
+                Text("في كل مجموعة ستُنقل الأرقام والبريد والعناوين والروابط والتواريخ والحسابات إلى الجهة الأساسية المحددة بالأخضر (دون تكرار)، ثم تُحذف الجهات الأخرى. يُنصح بأخذ نسخة احتياطية قبل المتابعة، ولا يمكن التراجع بعد التنفيذ.")
+            }
+            .confirmationDialog(
+                "دمج هذه المجموعة؟",
+                isPresented: Binding(
+                    get: { groupToMerge != nil },
+                    set: { if !$0 { groupToMerge = nil } }
+                ),
+                presenting: groupToMerge
+            ) { group in
+                Button("دمج \(group.contacts.count) جهات في واحدة") {
+                    Task {
+                        let result = await manager.mergeGroup(group)
+                        resultTitle = "نتيجة الدمج"
+                        if result.success {
+                            resultMessage = "تم الدمج بنجاح، وأُزيلت \(result.removed) جهة بعد نقل بياناتها إلى الجهة الأساسية."
+                        }
+                        // عند الفشل تعرض الواجهة رسالة الخطأ من المدير.
+                    }
+                }
+                Button("إلغاء", role: .cancel) {}
+            } message: { group in
+                let keepName = group.contacts.first { $0.id == manager.keptID(for: group) }?.fullName ?? ""
+                Text("ستُنقل أرقام وبريد وعناوين وروابط وتواريخ وحسابات الجهات الأخرى إلى «\(keepName)» دون تكرار، وتُملأ حقولها الفارغة، ثم تُحذف الجهات الأخرى نهائياً. يُنصح بأخذ نسخة احتياطية قبل المتابعة.")
+            }
+            .alert(resultTitle, isPresented: Binding(
                 get: { resultMessage != nil },
                 set: { if !$0 { resultMessage = nil } }
             )) {
@@ -617,26 +1019,146 @@ struct DuplicatesView: View {
         }
     }
 
-    private func keptID(for group: DuplicateGroup) -> String? {
-        manager.keepSelection[group.id] ?? group.suggestedKeepID
-    }
-}
-
-struct StatCard: View {
-    let title: String
-    let value: Int
-    let systemImage: String
-
-    var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: systemImage).foregroundStyle(.tint)
-            Text("\(value)").font(.title3.bold())
-            Text(title).font(.caption).foregroundStyle(.secondary)
+    private var headerCard: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.white.opacity(0.22))
+                    .frame(width: 56, height: 56)
+                Image(systemName: "person.2.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(.white)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("منظّف جهات الاتصال")
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                Text("اكتشف المكرر، ادمجه بذكاء، وحافظ على بياناتك كاملة")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.88))
+            }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .background(Color(.secondarySystemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.brandGradient)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: Color.brandTeal.opacity(0.35), radius: 14, y: 7)
+    }
+
+    private var statsRow: some View {
+        HStack(spacing: 12) {
+            StatCard(title: "كل الجهات", value: manager.totalCount,
+                     systemImage: "person.crop.rectangle.stack", color: .brandBlue)
+            StatCard(title: "مجموعات مكررة", value: manager.duplicateGroupCount,
+                     systemImage: "person.2.fill", color: .brandTeal)
+            StatCard(title: "قابلة للدمج", value: manager.deletableCount,
+                     systemImage: "arrow.triangle.merge", color: .orange)
+        }
+    }
+
+    private var actionBar: some View {
+        VStack(spacing: 10) {
+            Button {
+                showMergeAllConfirmation = true
+            } label: {
+                HStack(spacing: 8) {
+                    if manager.isMerging {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: "arrow.triangle.merge")
+                    }
+                    Text("دمج كل المجموعات (\(manager.duplicateGroupCount))")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.brandTeal)
+            .disabled(manager.isBusy)
+
+            Button(role: .destructive) {
+                showDeleteConfirmation = true
+            } label: {
+                HStack(spacing: 8) {
+                    if manager.isDeleting {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "trash")
+                    }
+                    Text("حذف \(manager.deletableCount) جهة مكررة دون دمج")
+                        .font(.subheadline.bold())
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.bordered)
+            .tint(.red)
+            .disabled(manager.isBusy)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+        .background(.ultraThinMaterial)
+    }
+
+    private func groupCard(_ group: DuplicateGroup) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Text(group.contacts.first?.fullName ?? "")
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(group.reasonText)
+                    .font(.caption2.bold())
+                    .foregroundStyle(Color.brandTeal)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.brandTeal.opacity(0.13))
+                    .clipShape(Capsule())
+                Text("\(group.contacts.count)")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .background(Color.brandBlue)
+                    .clipShape(Circle())
+            }
+
+            ForEach(group.contacts) { contact in
+                ContactRow(
+                    contact: contact,
+                    isKept: manager.keptID(for: group) == contact.id,
+                    isSuggested: group.suggestedKeepID == contact.id
+                )
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    manager.keepSelection[group.id] = contact.id
+                }
+            }
+
+            Divider()
+
+            Button {
+                groupToMerge = group
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.merge")
+                    Text("دمج المجموعة في الجهة الأساسية")
+                        .font(.subheadline.bold())
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.brandTeal)
+            .disabled(manager.isBusy)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: .black.opacity(0.06), radius: 10, y: 4)
     }
 }
 
@@ -647,61 +1169,79 @@ struct ContactRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(isKept ? Color.green.opacity(0.2) : Color.red.opacity(0.15))
-                    .frame(width: 44, height: 44)
-                Text(contact.initials)
-                    .font(.headline)
-                    .foregroundStyle(isKept ? .green : .red)
-            }
-            VStack(alignment: .leading, spacing: 3) {
+            AvatarView(contact: contact, size: 50,
+                       ringColor: isKept ? .green : nil)
+                .opacity(isKept ? 1 : 0.75)
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(contact.fullName).font(.headline)
+                    Text(contact.fullName)
+                        .font(.headline)
+                        .lineLimit(1)
                     if isSuggested {
                         Text("الأكمل")
                             .font(.caption2.bold())
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.blue.opacity(0.15))
+                            .foregroundStyle(Color.brandBlue)
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(Color.brandBlue.opacity(0.13))
                             .clipShape(Capsule())
                     }
                 }
                 if !contact.subtitle.isEmpty {
-                    Text(contact.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    Text(contact.subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 ForEach(Array(contact.phones.enumerated()), id: \.offset) { _, phone in
-                    Label(phone, systemImage: "phone")
+                    Label(phone, systemImage: "phone.fill")
                         .font(.subheadline)
+                        .foregroundStyle(.secondary)
                         .environment(\.layoutDirection, .leftToRight)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 ForEach(Array(contact.emails.enumerated()), id: \.offset) { _, email in
-                    Label(email, systemImage: "envelope")
+                    Label(email, systemImage: "envelope.fill")
                         .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                         .environment(\.layoutDirection, .leftToRight)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if contact.phones.isEmpty && contact.emails.isEmpty {
-                    Text("لا رقم ولا بريد").font(.subheadline).foregroundStyle(.secondary)
+                    Text("لا رقم ولا بريد")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
             }
-            Spacer()
+            Spacer(minLength: 4)
             VStack(spacing: 4) {
-                Image(systemName: isKept ? "checkmark.circle.fill" : "trash.circle")
+                Image(systemName: isKept ? "checkmark.circle.fill" : "circle.dashed")
                     .font(.title3)
-                    .foregroundStyle(isKept ? .green : .red)
-                Text(isKept ? "الاحتفاظ" : "سيُحذف")
+                    .foregroundStyle(isKept ? .green : .secondary)
+                Text(isKept ? "الأساسية" : "ستُدمج")
                     .font(.caption2.bold())
-                    .foregroundStyle(isKept ? .green : .red)
+                    .foregroundStyle(isKept ? .green : .secondary)
             }
         }
-        .padding(.vertical, 4)
+        .padding(12)
+        .background(isKept ? Color.green.opacity(0.08) : Color(.tertiarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(isKept ? Color.green.opacity(0.45) : Color.clear, lineWidth: 1.5)
+        }
     }
 }
 
-// MARK: - كل الجهات + البحث
+// MARK: - كل الجهات + البحث + الدمج اليدوي
 
 struct AllContactsView: View {
     @ObservedObject var manager: ContactsManager
     @State private var searchText = ""
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var showMergeSheet = false
+    @State private var resultMessage: String?
 
     private var filtered: [ContactItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -709,12 +1249,16 @@ struct AllContactsView: View {
         let normalizedQuery = ContactsManager.normalizeName(query)
         let phoneQuery = ContactsManager.normalizePhone(query)
         return manager.contacts.filter { contact in
-            ContactsManager.normalizeName(contact.fullName).contains(normalizedQuery)
+            contact.searchName.contains(normalizedQuery)
                 || contact.emails.contains { $0.localizedCaseInsensitiveContains(query) }
-                || (!phoneQuery.isEmpty && contact.phones.contains {
-                    ContactsManager.normalizePhone($0).contains(phoneQuery)
-                })
+                || (!phoneQuery.isEmpty && contact.phoneKeys.contains { $0.contains(phoneQuery) })
         }
+    }
+
+    private var selectedContacts: [ContactItem] {
+        manager.contacts
+            .filter { selectedIDs.contains($0.id) }
+            .sorted { $0.completenessScore > $1.completenessScore }
     }
 
     var body: some View {
@@ -726,34 +1270,238 @@ struct AllContactsView: View {
                         title: "لا توجد جهات اتصال",
                         message: "لم نجد أي جهة اتصال على هذا الجهاز."
                     )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 } else if filtered.isEmpty {
                     EmptyStateView(
                         systemImage: "magnifyingglass",
                         title: "لا نتائج",
                         message: "لا توجد جهة مطابقة لبحثك «\(searchText)»."
                     )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 } else {
-                    ForEach(filtered) { contact in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(contact.fullName).font(.headline)
-                            if !contact.subtitle.isEmpty {
-                                Text(contact.subtitle)
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                            }
-                            ForEach(Array(contact.phones.enumerated()), id: \.offset) { _, phone in
-                                Text(phone).font(.subheadline).foregroundStyle(.secondary)
-                            }
-                            ForEach(Array(contact.emails.enumerated()), id: \.offset) { _, email in
-                                Text(email).font(.subheadline).foregroundStyle(.secondary)
-                            }
+                    Section {
+                        ForEach(filtered) { contact in
+                            contactRow(contact)
                         }
-                        .padding(.vertical, 2)
+                    } header: {
+                        if isSelecting {
+                            Text("اختر جهتين أو أكثر لدمجها في جهة واحدة")
+                        }
                     }
                 }
             }
+            .listStyle(.insetGrouped)
             .navigationTitle("كل الجهات (\(manager.totalCount))")
             .searchable(text: $searchText, prompt: "ابحث بالاسم أو الرقم أو البريد")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(isSelecting ? "إلغاء" : "تحديد للدمج") {
+                        isSelecting.toggle()
+                        if !isSelecting { selectedIDs.removeAll() }
+                    }
+                    .disabled(manager.isBusy)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting {
+                    mergeSelectionBar
+                }
+            }
+            .sheet(isPresented: $showMergeSheet) {
+                MergeSelectionView(
+                    contacts: selectedContacts,
+                    isMerging: manager.isMerging
+                ) { keepID in
+                    Task {
+                        let ids = selectedContacts.map(\.id)
+                        let result = await manager.mergeContacts(ids: ids, keepID: keepID)
+                        showMergeSheet = false
+                        if result.success {
+                            selectedIDs.removeAll()
+                            isSelecting = false
+                            resultMessage = "تم دمج الجهات المحددة بنجاح، وأُزيلت \(result.removed) جهة بعد نقل بياناتها إلى الجهة الأساسية."
+                        }
+                        // عند الفشل تعرض الواجهة رسالة الخطأ من المدير.
+                    }
+                }
+            }
+            .alert("نتيجة الدمج", isPresented: Binding(
+                get: { resultMessage != nil },
+                set: { if !$0 { resultMessage = nil } }
+            )) {
+                Button("حسناً", role: .cancel) { resultMessage = nil }
+            } message: {
+                Text(resultMessage ?? "")
+            }
             .refreshable { await manager.loadContacts() }
         }
+    }
+
+    private var mergeSelectionBar: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("المحدد: \(selectedIDs.count)")
+                    .font(.headline)
+                Text(selectedIDs.count < 2 ? "اختر جهتين على الأقل" : "جاهز للدمج")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                showMergeSheet = true
+            } label: {
+                HStack(spacing: 8) {
+                    if manager.isMerging {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: "arrow.triangle.merge")
+                    }
+                    Text("دمج المحدد").font(.headline)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.brandTeal)
+            .disabled(selectedIDs.count < 2 || manager.isBusy)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+        .background(.ultraThinMaterial)
+    }
+
+    private func contactRow(_ contact: ContactItem) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            if isSelecting {
+                Image(systemName: selectedIDs.contains(contact.id)
+                      ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(selectedIDs.contains(contact.id)
+                                     ? Color.brandTeal : Color.secondary)
+            }
+            AvatarView(contact: contact, size: 46)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(contact.fullName)
+                    .font(.headline)
+                    .lineLimit(1)
+                if !contact.subtitle.isEmpty {
+                    Text(contact.subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                ForEach(Array(contact.phones.enumerated()), id: \.offset) { _, phone in
+                    Text(phone)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .environment(\.layoutDirection, .leftToRight)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                ForEach(Array(contact.emails.enumerated()), id: \.offset) { _, email in
+                    Text(email)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .environment(\.layoutDirection, .leftToRight)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard isSelecting else { return }
+            if selectedIDs.contains(contact.id) {
+                selectedIDs.remove(contact.id)
+            } else {
+                selectedIDs.insert(contact.id)
+            }
+        }
+    }
+}
+
+/// ورقة تأكيد الدمج اليدوي: اختيار الجهة الأساسية ثم التنفيذ.
+struct MergeSelectionView: View {
+    let contacts: [ContactItem]   // مرتبة من الأكمل بيانات
+    let isMerging: Bool
+    let onMerge: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var keepID: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("اختر الجهة الأساسية", systemImage: "arrow.triangle.merge")
+                            .font(.headline)
+                            .foregroundStyle(Color.brandTeal)
+                        Text("ستُنقل أرقام وبريد وعناوين وروابط وتواريخ وحسابات الجهات الأخرى إلى الجهة الأساسية دون تكرار، وتُملأ حقولها الفارغة، ثم تُحذف الجهات الأخرى نهائياً. اخترنا الأكمل بيانات تلقائياً، وتقدر تغيّرها بالضغط على أي جهة.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    ForEach(contacts) { contact in
+                        ContactRow(
+                            contact: contact,
+                            isKept: effectiveKeepID == contact.id,
+                            isSuggested: contacts.first?.id == contact.id
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture { keepID = contact.id }
+                    }
+
+                    Text("يُنصح بأخذ نسخة احتياطية من جهات اتصالك قبل الدمج، ولا يمكن التراجع بعد التنفيذ.")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+                .padding(16)
+                .padding(.bottom, 24)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("دمج \(contacts.count) جهات")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("إلغاء") { dismiss() }
+                        .disabled(isMerging)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    if let keepID = effectiveKeepID {
+                        onMerge(keepID)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isMerging {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "arrow.triangle.merge")
+                        }
+                        Text("دمج في الجهة الأساسية").font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.brandTeal)
+                .disabled(isMerging || effectiveKeepID == nil)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+                .background(.ultraThinMaterial)
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var effectiveKeepID: String? {
+        keepID ?? contacts.first?.id
     }
 }
