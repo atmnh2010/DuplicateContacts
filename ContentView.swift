@@ -3,7 +3,7 @@ import Foundation
 import Contacts
 import UIKit
 
-// منظّف جهات الاتصال 2.1: النماذج ومدير جهات الاتصال والواجهة في ملف واحد لتسهيل الرفع.
+// ccontact 2.1: النماذج ومدير جهات الاتصال والواجهة في ملف واحد لتسهيل الرفع.
 // الجديد في 2.1: ملء الشاشة، تصميم محدّث، ودمج جهات الاتصال (مجموعات مكررة ودمج يدوي).
 
 // MARK: - ألوان العلامة
@@ -713,7 +713,7 @@ struct ContentView: View {
             case .denied, .restricted:
                 PermissionView(
                     title: "الإذن مرفوض",
-                    message: "تم رفض إذن جهات الاتصال. فعّله من: الإعدادات ← الخصوصية والأمان ← جهات الاتصال ← منظّف جهات الاتصال، ثم ارجع إلى التطبيق.",
+                    message: "تم رفض إذن جهات الاتصال. فعّله من: الإعدادات ← الخصوصية والأمان ← جهات الاتصال ← ccontact، ثم ارجع إلى التطبيق.",
                     buttonTitle: "فتح الإعدادات"
                 ) {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -927,7 +927,7 @@ struct DuplicatesView: View {
                 .padding(.bottom, 28)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("منظّف جهات الاتصال")
+            .navigationTitle("ccontact")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -1030,7 +1030,7 @@ struct DuplicatesView: View {
                     .foregroundStyle(.white)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("منظّف جهات الاتصال")
+                Text("ccontact")
                     .font(.title3.bold())
                     .foregroundStyle(.white)
                 Text("اكتشف المكرر، ادمجه بذكاء، وحافظ على بياناتك كاملة")
