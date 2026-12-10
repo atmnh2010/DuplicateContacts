@@ -696,6 +696,15 @@ final class ContactsManager: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var manager = ContactsManager()
+    @AppStorage("appearanceMode") private var appearanceMode = "system"
+
+    private var preferredScheme: ColorScheme? {
+        switch appearanceMode {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
 
     var body: some View {
         Group {
@@ -733,6 +742,7 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .tint(.brandTeal)
+        .preferredColorScheme(preferredScheme)
         .task { await manager.start() }
         .alert("حدث خطأ", isPresented: Binding(
             get: { manager.errorMessage != nil },
@@ -755,6 +765,35 @@ struct ContentView: View {
 }
 
 // MARK: - مكوّنات مشتركة
+
+// MARK: - الوضع الليلي والنهاري وحقوق النشر
+
+/// زر بسيط للتبديل بين الوضع الليلي والنهاري.
+struct AppearanceToggleButton: View {
+    @AppStorage("appearanceMode") private var appearanceMode = "system"
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button {
+            appearanceMode = (colorScheme == .dark) ? "light" : "dark"
+        } label: {
+            Image(systemName: colorScheme == .dark ? "sun.max.fill" : "moon.fill")
+        }
+        .accessibilityLabel(colorScheme == .dark ? "الوضع النهاري" : "الوضع الليلي")
+    }
+}
+
+/// سطر الحقوق في أسفل الشاشة.
+struct RightsFooterView: View {
+    var body: some View {
+        Text("الحقوق محفوظة أبوتركي")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+    }
+}
+
 
 struct AvatarView: View {
     let contact: ContactItem
@@ -920,6 +959,8 @@ struct DuplicatesView: View {
                             groupCard(group)
                         }
                     }
+
+                    RightsFooterView()
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -930,6 +971,9 @@ struct DuplicatesView: View {
             .navigationTitle("ccontact")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    AppearanceToggleButton()
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         Task { await manager.loadContacts() }
@@ -1291,11 +1335,18 @@ struct AllContactsView: View {
                         }
                     }
                 }
+
+                RightsFooterView()
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
             .listStyle(.insetGrouped)
             .navigationTitle("كل الجهات (\(manager.totalCount))")
             .searchable(text: $searchText, prompt: "ابحث بالاسم أو الرقم أو البريد")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    AppearanceToggleButton()
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(isSelecting ? "إلغاء" : "تحديد للدمج") {
                         isSelecting.toggle()
