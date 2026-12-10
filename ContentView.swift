@@ -633,8 +633,8 @@ final class ContactsManager: ObservableObject {
             }
 
             // التواريخ (ذكرى سنوية وغيرها): التسمية + اليوم/الشهر/السنة.
-            func dateSignature(label: String?, _ components: DateComponents) -> String {
-                "\(label ?? "")|\(components.year ?? 0)|\(components.month ?? 0)|\(components.day ?? 0)"
+            func dateSignature(label: String?, _ components: NSDateComponents) -> String {
+                "\(label ?? "")|\(components.year)|\(components.month)|\(components.day)"
             }
             var dateKeys = Set(primary.dates.map { dateSignature(label: $0.label, $0.value) })
             for labeled in other.dates {
