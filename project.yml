@@ -17,16 +17,22 @@ targets:
     sources:
       - DuplicateContactsApp.swift
       - ContentView.swift
-      - ContactStore.swift
+      - Assets.xcassets
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: Duplicate Contacts
-        CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "1"
+        CFBundleDisplayName: منظّف جهات الاتصال
+        CFBundleShortVersionString: "2.0"
+        CFBundleVersion: "2"
+        NSContactsUsageDescription: يحتاج منظّف جهات الاتصال إلى الوصول لجهات اتصالك لعرضها واكتشاف المكرر منها وحذفه بطلبك. تبقى بياناتك على جهازك ولا تُرسل إلى أي جهة.
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.omen.duplicatecontacts
+        PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.duplicatecontacts
+        MARKETING_VERSION: "2.0"
+        CURRENT_PROJECT_VERSION: "2"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SWIFT_EMIT_LOC_STRINGS: "YES"

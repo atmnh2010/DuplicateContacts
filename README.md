@@ -1,31 +1,34 @@
-# Duplicate Contacts Cleaner
+# منظّف جهات الاتصال (DuplicateContacts)
 
-SwiftUI iOS app for finding duplicate contacts by normalized phone number or email address.
+تطبيق iOS بواجهة عربية كاملة لإدارة جهات الاتصال على جهازك واكتشاف المكرر منها وحذفه. كل المعالجة تتم على الجهاز، ولا تُرسل أي بيانات إلى أي جهة.
 
-The app:
+## وش يسوي التطبيق؟
 
-- Requests Contacts permission only when the user taps Scan.
-- Shows duplicate groups before making changes.
-- Keeps the first contact in each group unselected by default.
-- Requires confirmation before deletion.
-- Does not upload contacts or use a network connection.
+- يطلب إذن جهات الاتصال، ويعرض العدد الكلي وعدد المجموعات المكررة وعدد ما سيُحذف.
+- يكشف التكرار بثلاث طرق: نفس رقم الهاتف بعد التطبيع (يتساوى `+966 5x…` مع `05x…` والأرقام العربية المشرقية)، نفس البريد الإلكتروني، نفس الاسم، مع عرض سبب التكرار لكل مجموعة ودمج المجموعات المتداخلة.
+- يختار تلقائياً الاحتفاظ بالجهة الأكمل بيانات في كل مجموعة، وتقدر تغيّر الاختيار بالضغط على أي جهة أخرى.
+- لا يحذف شيئاً إلا بعد تأكيدك الصريح، ويعرض نتيجة الحذف (نجح/فشل).
+- تبويب «كل الجهات» مع بحث بالاسم أو الرقم أو البريد.
 
-Open these files in a new iOS App project in Xcode and add the Contacts usage description:
+> تنبيه: خذ نسخة احتياطية من جهات اتصالك (تصدير vCard أو نسخة iCloud) قبل أول حذف، فالحذف نهائي وينعكس على حساباتك المتزامنة.
 
-`Privacy - Contacts Usage Description` = `This app scans your contacts on this device to find duplicates. Contacts are not uploaded.`
+## البناء والحصول على IPA
 
-Deployment target: iOS 16.0 or newer.
+البناء يتم على GitHub Actions لأن تجميع تطبيق iOS يحتاج macOS وXcode:
 
-## Codemagic
+1. أي دفع (push) يغيّر ملفات Swift أو `Info.plist` أو `project.yml` أو الأصول يشغّل workflow «Build unsigned IPA» تلقائياً، وتقدر تشغّله يدوياً من تبويب **Actions**.
+2. بعد نجاح البناء، افتح صفحة التشغيل وأنت مسجّل دخولك في GitHub، ونزّل artifact باسم `DuplicateContacts-unsigned-ipa` من قسم **Artifacts**.
+3. الملف المنزّل مضغوط؛ فك ضغطه وستجد `DuplicateContacts-unsigned.ipa`.
 
-1. Push this folder to a Git repository.
-2. In Codemagic, connect the repository and select `codemagic.yaml`.
-3. Add an App Store Connect API integration named `app_store_connect_api`.
-4. Add a development certificate/profile for `com.omen.duplicatecontacts`.
-5. Start the `ios-duplicate-contacts` workflow and download the IPA artifact.
+المشروع يُولّد بـ XcodeGen من `project.yml` (iOS 16 فأحدث)، وأيقونة التطبيق تُولّد أثناء البناء إذا لم تكن موجودة في المستودع.
 
-## Build from Windows without signing
+## التثبيت عبر AltStore / SideStore
 
-Push the repository to GitHub, open the Actions tab, select `Build unsigned IPA`,
-and run it manually. GitHub builds it on a hosted macOS runner and uploads
-`DuplicateContacts-unsigned.ipa` as an artifact. Import that IPA into eSign for signing.
+الـ IPA الناتج غير موقّع، فلا يثبّت مباشرة؛ AltStore أو SideStore يوقّعانه بحسابك عند التثبيت:
+
+1. انقل ملف الـ IPA إلى الآيفون (AirDrop أو تطبيق الملفات).
+2. افتح AltStore / SideStore ← **My Apps** ← زر **+** ← اختر ملف الـ IPA.
+3. إذا ظهر تنبيه «مطوّر غير موثوق»، فعّل الثقة من: الإعدادات ← عام ← VPN وإدارة الجهاز.
+4. بحساب Apple ID مجاني يحتاج التوقيع تجديداً كل 7 أيام، وبحد أقصى 3 تطبيقات جانبية في وقت واحد.
+
+معرّف الحزمة: `com.ahmed.duplicatecontacts`، الإصدار 2.0.
