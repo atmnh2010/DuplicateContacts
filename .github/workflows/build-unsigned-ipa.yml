@@ -1,5 +1,8 @@
 name: Build unsigned IPA
 
+# يبني التطبيق على macOS بدون توقيع، ثم يعبّئه كملف IPA غير موقّع.
+# هذا الـ IPA لا يثبّت مباشرة؛ وقّعه وثبّته عبر AltStore أو SideStore
+# (انظر README.md).
 on:
   workflow_dispatch:
   push:
@@ -7,6 +10,7 @@ on:
       - '**.swift'
       - 'Info.plist'
       - 'project.yml'
+      - 'Assets.xcassets/**'
       - '.github/workflows/build-unsigned-ipa.yml'
 
 jobs:
@@ -19,6 +23,41 @@ jobs:
 
       - name: Install XcodeGen
         run: brew install xcodegen
+
+      - name: Generate app icon if missing
+        run: |
+          python3 - <<'PY'
+          import os, struct, zlib
+          import json
+          os.makedirs("Assets.xcassets/AppIcon.appiconset", exist_ok=True)
+          os.makedirs("Assets.xcassets/AccentColor.colorset", exist_ok=True)
+          files = {
+              "Assets.xcassets/Contents.json": {"info": {"author": "xcode", "version": 1}},
+              "Assets.xcassets/AppIcon.appiconset/Contents.json": {"images": [{"filename": "icon-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}], "info": {"author": "xcode", "version": 1}},
+              "Assets.xcassets/AccentColor.colorset/Contents.json": {"colors": [{"color": {"color-space": "srgb", "components": {"alpha": "1.000", "blue": "0.667", "green": "0.588", "red": "0.000"}}, "idiom": "universal"}], "info": {"author": "xcode", "version": 1}},
+          }
+          for p, data in files.items():
+              if not os.path.exists(p):
+                  with open(p, "w") as fh:
+                      json.dump(data, fh)
+          path = "Assets.xcassets/AppIcon.appiconset/icon-1024.png"
+          if not os.path.exists(path):
+              w = h = 1024
+              rows = []
+              for y in range(h):
+                  row = bytearray([0])
+                  for x in range(w):
+                      r, g, b = 0, min(150 + y // 12, 255), 170
+                      if (x - 512) ** 2 + (y - 400) ** 2 < 170 ** 2 or ((x - 512) / 330) ** 2 + ((y - 860) / 260) ** 2 < 1:
+                          r, g, b = 255, 255, 255
+                      row += bytes((r, g, b))
+                  rows.append(bytes(row))
+              def chunk(t, data):
+                  return struct.pack(">I", len(data)) + t + data + struct.pack(">I", zlib.crc32(t + data) & 0xffffffff)
+              png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b"")
+              with open(path, "wb") as f:
+                  f.write(png)
+          PY
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
@@ -52,3 +91,4 @@ jobs:
         with:
           name: DuplicateContacts-unsigned-ipa
           path: DuplicateContacts-unsigned.ipa
+          if-no-files-found: error
