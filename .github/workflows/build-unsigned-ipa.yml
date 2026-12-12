@@ -83,6 +83,11 @@ jobs:
             test -s "Fonts/$file"
             test -s "Fonts/${family}-OFL.txt"
           done
+          # خط عام الإبل (وزارة الثقافة، متاح مجاناً) مرفوع في جذر المستودع.
+          cp TheYearofTheCamel-Regular.otf TheYearofTheCamel-Medium.otf TheYearofTheCamel-Bold.otf Fonts/
+          test -s Fonts/TheYearofTheCamel-Regular.otf
+          test -s Fonts/TheYearofTheCamel-Medium.otf
+          test -s Fonts/TheYearofTheCamel-Bold.otf
           ls -lh Fonts
 
       - name: Generate Xcode project
