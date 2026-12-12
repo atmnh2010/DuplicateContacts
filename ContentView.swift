@@ -6,7 +6,7 @@ import CoreText
 import UIKit
 import UniformTypeIdentifiers
 
-// مونتاج 1.0: محرّر خفيف لمقاطع تيك توك.
+// مونتاج 1.1: محرّر خفيف لمقاطع تيك توك بواجهة على أسلوب CapCut.
 // قصّ، نصوص عربية بخطوط مفتوحة المصدر وإطارات، وتصدير 1080×1920
 // بمعدل إطارات المصدر حتى 60fps مع حرق النصوص في الفيديو.
 
@@ -167,6 +167,8 @@ final class EditorState: ObservableObject {
     @Published var exportedInfo: String?
     @Published var errorMessage: String?
     @Published var resultMessage: String?
+    @Published var thumbnails: [UIImage] = []
+    @Published var projectName: String = "مشروع جديد"
 
     private var timeObserver: Any?
     private var exportSession: AVAssetExportSession?
@@ -204,7 +206,10 @@ final class EditorState: ObservableObject {
             trimEnd = duration
             overlays = []
             selectedOverlayID = nil
+            thumbnails = []
+            projectName = "مشروع جديد"
             setupPlayer(url: url)
+            generateThumbnails(asset: asset)
         } catch {
             errorMessage = "تعذّرت قراءة الفيديو: \(error.localizedDescription)"
         }
@@ -221,7 +226,7 @@ final class EditorState: ObservableObject {
         isPlaying = false
         currentTime = trimStart
         timeObserver = newPlayer.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
+            forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
             Task { @MainActor in
@@ -278,6 +283,73 @@ final class EditorState: ObservableObject {
     func deleteSelected() {
         overlays.removeAll { $0.id == selectedOverlayID }
         selectedOverlayID = overlays.last?.id
+    }
+
+    /// إغلاق المشروع والعودة لشاشة البداية، مع إزالة مراقب الوقت.
+    func closeProject() {
+        pause()
+        if let observer = timeObserver, let player {
+            player.removeTimeObserver(observer)
+        }
+        timeObserver = nil
+        player = nil
+        sourceURL = nil
+        duration = 0
+        trimStart = 0
+        trimEnd = 0
+        currentTime = 0
+        overlays = []
+        selectedOverlayID = nil
+        thumbnails = []
+        exportedURL = nil
+        exportedInfo = nil
+    }
+
+    /// تنقّل سريع أثناء سحب الخط الزمني بتسامح بسيط حتى لا يتقطّع.
+    func scrub(to seconds: Double) {
+        let clamped = min(max(seconds, trimStart), max(trimEnd, trimStart))
+        currentTime = clamped
+        player?.seek(
+            to: CMTime(seconds: clamped, preferredTimescale: 600),
+            toleranceBefore: CMTime(seconds: 0.1, preferredTimescale: 600),
+            toleranceAfter: CMTime(seconds: 0.1, preferredTimescale: 600)
+        )
+    }
+
+    /// صور مصغّرة لشريط الفيديو في الخط الزمني، تُولّد في الخلفية.
+    private func generateThumbnails(asset: AVURLAsset) {
+        let total = duration
+        guard total > 0 else { return }
+        let count = min(max(Int(total / 2), 6), 14)
+        let times: [NSValue] = (0..<count).map { index in
+            let seconds = total * (Double(index) + 0.5) / Double(count)
+            return NSValue(time: CMTime(seconds: seconds, preferredTimescale: 600))
+        }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 160, height: 160)
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
+        let lock = NSLock()
+        var collected: [Int: UIImage] = [:]
+        var finished = 0
+        generator.generateCGImagesAsynchronously(forTimes: times) { [weak self] requested, image, _, _, _ in
+            let seconds = requested.seconds
+            let index = min(max(Int(seconds / total * Double(count)), 0), count - 1)
+            lock.lock()
+            if let image {
+                collected[index] = UIImage(cgImage: image)
+            }
+            finished += 1
+            let done = finished >= count
+            let snapshot = collected
+            lock.unlock()
+            if done {
+                Task { @MainActor in
+                    self?.thumbnails = (0..<count).compactMap { snapshot[$0] }
+                }
+            }
+        }
     }
 }
 
@@ -641,7 +713,7 @@ struct OverlayTextView: View {
             .overlay {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                        .stroke(Color(red: 0.0, green: 0.85, blue: 0.90), lineWidth: 2)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -693,14 +765,24 @@ struct SafeAreaGuideView: View {
     }
 }
 
-// MARK: - الواجهة الرئيسية
+// MARK: - ألوان الواجهة (أسلوب CapCut)
+
+enum CC {
+    static let accent = Color(red: 0.0, green: 0.85, blue: 0.90) // سماوي/فيروزي
+    static let editorBG = Color.black
+    static let panelBG = Color(white: 0.10)
+    static let chipBG = Color(white: 0.17)
+    static let trackBG = Color(white: 0.14)
+    static let dimText = Color(white: 0.62)
+}
+
+// MARK: - الجذر: شاشة بداية أو محرر
 
 struct ContentView: View {
     @StateObject private var editor = EditorState()
     @AppStorage("appearanceMode") private var appearanceMode = "system"
     @State private var pickerItem: PhotosPickerItem?
-    @State private var showShareSheet = false
-    @State private var showTips = false
+    @State private var showPicker = false
 
     private var preferredScheme: ColorScheme? {
         switch appearanceMode {
@@ -711,73 +793,23 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
-                    headerCard
-                    previewSection
-                    if editor.sourceURL != nil {
-                        playbackControls
-                        trimSection
-                        frameSection
-                        textsSection
-                        if editor.selectedOverlay != nil {
-                            overlayEditorSection
-                        }
-                        exportSection
-                    }
-                    tipsSection
-                    RightsFooterView()
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 28)
-            }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("مونتاج")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    AppearanceToggleButton()
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        showTips = true
-                    } label: {
-                        Image(systemName: "lightbulb")
-                    }
-                    .accessibilityLabel("نصائح الرفع بجودة عالية")
-                }
-            }
-            .sheet(isPresented: $showTips) {
-                TipsView()
-            }
-            .sheet(isPresented: $showShareSheet) {
-                if let url = editor.exportedURL {
-                    ShareSheet(items: [url])
-                }
-            }
-            .alert("حدث خطأ", isPresented: Binding(
-                get: { editor.errorMessage != nil },
-                set: { if !$0 { editor.errorMessage = nil } }
-            )) {
-                Button("حسناً", role: .cancel) { editor.errorMessage = nil }
-            } message: {
-                Text(editor.errorMessage ?? "")
-            }
-            .alert("تم", isPresented: Binding(
-                get: { editor.resultMessage != nil },
-                set: { if !$0 { editor.resultMessage = nil } }
-            )) {
-                Button("حسناً", role: .cancel) { editor.resultMessage = nil }
-            } message: {
-                Text(editor.resultMessage ?? "")
+        Group {
+            if editor.sourceURL != nil {
+                EditorView(editor: editor)
+                    .preferredColorScheme(.dark)
+            } else {
+                HomeView(
+                    isLoading: editor.isLoading,
+                    onNewProject: { showPicker = true }
+                )
+                .preferredColorScheme(preferredScheme)
             }
         }
-        .tint(Color(red: 0, green: 0.72, blue: 0.68))
-        .preferredColorScheme(preferredScheme)
+        .tint(CC.accent)
+        .photosPicker(isPresented: $showPicker, selection: $pickerItem, matching: .videos)
         .onChange(of: pickerItem) { newItem in
             guard let newItem else { return }
+            pickerItem = nil
             Task {
                 if let movie = try? await newItem.loadTransferable(type: PickedMovie.self) {
                     await editor.load(url: movie.url)
@@ -786,93 +818,267 @@ struct ContentView: View {
                 }
             }
         }
-    }
-
-    private var headerCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("مونتاج")
-                .font(.largeTitle.bold())
-                .foregroundStyle(.white)
-            Text("قصّ مقطعك، اكتب عليه بخطوط عربية جميلة، وصدّره 1080×1920 بجودة عالية لتيك توك.")
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.9))
+        .alert("حدث خطأ", isPresented: Binding(
+            get: { editor.errorMessage != nil },
+            set: { if !$0 { editor.errorMessage = nil } }
+        )) {
+            Button("حسناً", role: .cancel) { editor.errorMessage = nil }
+        } message: {
+            Text(editor.errorMessage ?? "")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-        .background(
-            LinearGradient(
-                colors: [Color(red: 0, green: 0.62, blue: 0.60), Color(red: 0.05, green: 0.35, blue: 0.75)],
-                startPoint: .topTrailing,
-                endPoint: .bottomLeading
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .alert("تم", isPresented: Binding(
+            get: { editor.resultMessage != nil },
+            set: { if !$0 { editor.resultMessage = nil } }
+        )) {
+            Button("حسناً", role: .cancel) { editor.resultMessage = nil }
+        } message: {
+            Text(editor.resultMessage ?? "")
+        }
     }
+}
 
-    private var previewSection: some View {
-        VStack(spacing: 12) {
-            GeometryReader { geo in
-                let width = geo.size.width
-                let height = width * 16 / 9
-                ZStack {
-                    RoundedRectangle(cornerRadius: 18)
-                        .fill(Color.black)
-                    if let player = editor.player {
-                        PlayerLayerView(player: player, fillFrame: editor.fillFrame)
-                            .frame(width: width, height: height)
-                            .clipShape(RoundedRectangle(cornerRadius: 18))
-                        ForEach(editor.overlays) { overlay in
-                            if isOverlayVisibleNow(overlay) {
-                                OverlayTextView(
-                                    overlay: overlay,
-                                    previewWidth: width,
-                                    isSelected: overlay.id == editor.selectedOverlayID
-                                )
-                                .position(
-                                    x: CGFloat(overlay.positionX) * width,
-                                    y: CGFloat(overlay.positionY) * height
-                                )
-                                .gesture(dragGesture(for: overlay, width: width, height: height))
-                                .onTapGesture { editor.selectedOverlayID = overlay.id }
-                            }
-                        }
-                        if editor.showSafeArea {
-                            SafeAreaGuideView()
-                                .clipShape(RoundedRectangle(cornerRadius: 18))
-                        }
+// MARK: - شاشة البداية
+
+struct HomeView: View {
+    let isLoading: Bool
+    let onNewProject: () -> Void
+    @State private var showTips = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                AppearanceToggleButton()
+                    .font(.title3)
+                Spacer()
+                Button {
+                    showTips = true
+                } label: {
+                    Image(systemName: "lightbulb")
+                        .font(.title3)
+                }
+                .accessibilityLabel("نصائح الجودة العالية")
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+
+            Spacer()
+
+            VStack(spacing: 10) {
+                Image(systemName: "film.stack.fill")
+                    .font(.system(size: 54))
+                    .foregroundStyle(CC.accent)
+                Text("مونتاج")
+                    .font(.system(size: 40, weight: .bold))
+                Text("قصّ مقطعك، اكتب عليه بخطوط عربية جميلة،\nوصدّره بجودة عالية لتيك توك")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            Button(action: onNewProject) {
+                HStack(spacing: 10) {
+                    if isLoading {
+                        ProgressView().tint(.black)
+                        Text("جارٍ تحميل الفيديو…")
                     } else {
-                        VStack(spacing: 10) {
-                            Image(systemName: "film.stack")
-                                .font(.system(size: 44))
-                                .foregroundStyle(.white.opacity(0.7))
-                            Text(editor.isLoading ? "جارٍ تحميل الفيديو…" : "اختر فيديو للبدء")
-                                .foregroundStyle(.white.opacity(0.85))
-                        }
+                        Image(systemName: "plus")
+                            .font(.headline.bold())
+                        Text("مشروع جديد")
                     }
                 }
-                .frame(width: width, height: height)
-                .coordinateSpace(name: "preview")
-            }
-            .aspectRatio(9 / 16, contentMode: .fit)
-            .frame(maxHeight: 520)
-
-            PhotosPicker(selection: $pickerItem, matching: .videos) {
-                Label(
-                    editor.sourceURL == nil ? "اختيار فيديو من المكتبة" : "اختيار فيديو آخر",
-                    systemImage: "photo.on.rectangle.angled"
-                )
-                .font(.headline)
+                .font(.title3.bold())
+                .foregroundStyle(.black)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                .padding(.vertical, 18)
+                .background(CC.accent)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
-            .buttonStyle(.borderedProminent)
+            .disabled(isLoading)
+            .padding(.horizontal, 24)
+            .padding(.top, 36)
 
-            if editor.sourceURL != nil {
-                Text("المصدر: \(Int(editor.sourceSize.width))×\(Int(editor.sourceSize.height)) • \(Int(editor.sourceFPS.rounded()))fps • التصدير: 1080×1920 • \(editor.exportFPS)fps")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            Button {
+                showTips = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(CC.accent)
+                        .font(.title3)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("جودة عالية على تيك توك")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text("1080×1920 • حتى 60fps • فعّل Allow high-quality uploads عند النشر")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.left")
+                        .foregroundStyle(.secondary)
+                        .font(.footnote.bold())
+                }
+                .padding(16)
+                .background(Color(.secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 24)
+            .padding(.top, 16)
+
+            Spacer()
+            RightsFooterView()
+        }
+        .background(Color(.systemGroupedBackground))
+        .sheet(isPresented: $showTips) {
+            TipsView()
+        }
+    }
+}
+
+// MARK: - المحرر (أسلوب CapCut)
+
+enum EditorPanel: Equatable {
+    case none, trim, text, format, quality
+}
+
+enum TextTab: Equatable {
+    case font, frame, color, adjust
+}
+
+struct EditorView: View {
+    @ObservedObject var editor: EditorState
+    @State private var panel: EditorPanel = .none
+    @State private var textTab: TextTab = .font
+    @State private var showExport = false
+    @State private var showTips = false
+    @State private var showCloseConfirm = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topBar
+            previewArea
+            playbackBar
+            TimelineView(editor: editor) { overlayID in
+                editor.selectedOverlayID = overlayID
+                panel = .text
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+            bottomArea
+        }
+        .background(CC.editorBG)
+        .foregroundStyle(.white)
+        .sheet(isPresented: $showExport) {
+            ExportSheet(editor: editor)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showTips) {
+            TipsView()
+        }
+        .confirmationDialog("إغلاق المشروع؟", isPresented: $showCloseConfirm) {
+            Button("إغلاق المشروع", role: .destructive) {
+                editor.closeProject()
+            }
+            Button("متابعة التحرير", role: .cancel) {}
+        } message: {
+            Text("لن يُحفظ التحرير الحالي.")
+        }
+    }
+
+    // MARK: الشريط العلوي
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                editor.pause()
+                showCloseConfirm = true
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.headline)
+                    .frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("إغلاق المشروع")
+
+            VStack(alignment: .leading, spacing: 1) {
+                TextField("اسم المشروع", text: $editor.projectName)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .submitLabel(.done)
+                Text("1080×1920 • \(editor.exportFPS)fps")
+                    .font(.caption2)
+                    .foregroundStyle(CC.dimText)
+            }
+
+            Spacer()
+
+            Button {
+                editor.pause()
+                showExport = true
+            } label: {
+                Text("تصدير")
+                    .font(.headline.bold())
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 9)
+                    .background(CC.accent)
+                    .clipShape(Capsule())
             }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    // MARK: المعاينة
+
+    private var previewArea: some View {
+        GeometryReader { geo in
+            let maxW = geo.size.width - 24
+            let maxH = geo.size.height - 12
+            let width = min(maxW, maxH * 9 / 16)
+            let height = width * 16 / 9
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(white: 0.07))
+                if let player = editor.player {
+                    PlayerLayerView(player: player, fillFrame: editor.fillFrame)
+                        .frame(width: width, height: height)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    ForEach(editor.overlays) { overlay in
+                        if isOverlayVisibleNow(overlay) || overlay.id == editor.selectedOverlayID {
+                            OverlayTextView(
+                                overlay: overlay,
+                                previewWidth: width,
+                                isSelected: overlay.id == editor.selectedOverlayID
+                            )
+                            .opacity(isOverlayVisibleNow(overlay) ? 1 : 0.45)
+                            .position(
+                                x: CGFloat(overlay.positionX) * width,
+                                y: CGFloat(overlay.positionY) * height
+                            )
+                            .gesture(dragGesture(for: overlay, width: width, height: height))
+                            .onTapGesture {
+                                editor.selectedOverlayID = overlay.id
+                                panel = .text
+                            }
+                        }
+                    }
+                    if editor.showSafeArea {
+                        SafeAreaGuideView()
+                            .frame(width: width, height: height)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+            }
+            .frame(width: width, height: height)
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color(white: 0.25), lineWidth: 1)
+            }
+            .coordinateSpace(name: "preview")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxHeight: .infinity)
     }
 
     private func isOverlayVisibleNow(_ overlay: TextOverlay) -> Bool {
@@ -882,7 +1088,7 @@ struct ContentView: View {
     }
 
     private func dragGesture(for overlay: TextOverlay, width: CGFloat, height: CGFloat) -> some Gesture {
-        DragGesture(coordinateSpace: .named("preview"))
+        DragGesture(minimumDistance: 2, coordinateSpace: .named("preview"))
             .onChanged { value in
                 editor.selectedOverlayID = overlay.id
                 let x = min(max(value.location.x / width, 0.05), 0.95)
@@ -894,285 +1100,483 @@ struct ContentView: View {
             }
     }
 
-    private func sectionCard<Content: View>(
-        _ title: String,
-        systemImage: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label(title, systemImage: systemImage)
-                .font(.headline)
-            content()
+    // MARK: شريط التشغيل
+
+    private var playbackBar: some View {
+        HStack(spacing: 18) {
+            Text(timeLabel(editor.currentTime - editor.trimStart))
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.white)
+            Button {
+                editor.togglePlay()
+            } label: {
+                Image(systemName: editor.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.title2)
+                    .frame(width: 44, height: 36)
+            }
+            .accessibilityLabel(editor.isPlaying ? "إيقاف" : "تشغيل")
+            Text(timeLabel(editor.trimmedDuration))
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(CC.dimText)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .environment(\.layoutDirection, .leftToRight)
+        .padding(.vertical, 6)
     }
 
-    private func timeLabel(_ seconds: Double) -> String {
+    func timeLabel(_ seconds: Double) -> String {
         let total = max(Int(seconds.rounded()), 0)
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
-    private var playbackControls: some View {
-        sectionCard("المعاينة", systemImage: "play.rectangle") {
-            HStack(spacing: 14) {
+    // MARK: المنطقة السفلية: شريط أدوات أو لوحة
+
+    @ViewBuilder
+    private var bottomArea: some View {
+        if panel == .none {
+            toolbar
+        } else {
+            panelContainer
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 0) {
+            toolButton("قصّ", icon: "scissors") { panel = .trim }
+            toolButton("نص", icon: "textformat") {
+                if editor.selectedOverlayID == nil, let first = editor.overlays.first {
+                    editor.selectedOverlayID = first.id
+                }
+                panel = .text
+            }
+            toolButton("تنسيق", icon: "rectangle.portrait") { panel = .format }
+            toolButton("جودة", icon: "sparkles") { panel = .quality }
+        }
+        .padding(.vertical, 10)
+        .background(CC.panelBG)
+    }
+
+    private func toolButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.title3)
+                Text(title)
+                    .font(.caption)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var panelContainer: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(panelTitle)
+                    .font(.subheadline.bold())
+                Spacer()
                 Button {
-                    editor.togglePlay()
+                    panel = .none
                 } label: {
-                    Image(systemName: editor.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 40))
+                    Image(systemName: "checkmark")
+                        .font(.headline.bold())
+                        .foregroundStyle(.black)
+                        .frame(width: 34, height: 34)
+                        .background(CC.accent)
+                        .clipShape(Circle())
                 }
-                VStack(spacing: 4) {
-                    Slider(
-                        value: Binding(
-                            get: { min(max(editor.currentTime, editor.trimStart), editor.trimEnd) },
-                            set: { editor.seek(to: $0) }
-                        ),
-                        in: editor.trimStart...max(editor.trimEnd, editor.trimStart + 0.1)
-                    )
-                    HStack {
-                        Text(timeLabel(editor.currentTime - editor.trimStart))
-                        Spacer()
-                        Text(timeLabel(editor.trimmedDuration))
+                .accessibilityLabel("تأكيد وإغلاق اللوحة")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            Group {
+                switch panel {
+                case .trim: trimPanel
+                case .text: textPanel
+                case .format: formatPanel
+                case .quality: qualityPanel
+                case .none: EmptyView()
+                }
+            }
+            .frame(height: 196)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 14)
+        }
+        .background(CC.panelBG)
+    }
+
+    private var panelTitle: String {
+        switch panel {
+        case .trim: return "القصّ"
+        case .text: return "النص"
+        case .format: return "التنسيق"
+        case .quality: return "الجودة"
+        case .none: return ""
+        }
+    }
+
+    // MARK: لوحة القصّ
+
+    private var trimPanel: some View {
+        VStack(spacing: 16) {
+            sliderRow(
+                title: "البداية",
+                valueText: timeLabel(editor.trimStart),
+                value: Binding(
+                    get: { editor.trimStart },
+                    set: {
+                        editor.trimStart = min($0, editor.trimEnd - 0.5)
+                        editor.scrub(to: editor.trimStart)
                     }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .environment(\.layoutDirection, .leftToRight)
-                }
+                ),
+                range: 0...max(editor.duration - 0.5, 1)
+            )
+            sliderRow(
+                title: "النهاية",
+                valueText: timeLabel(editor.trimEnd),
+                value: Binding(
+                    get: { editor.trimEnd },
+                    set: { editor.trimEnd = max($0, editor.trimStart + 0.5) }
+                ),
+                range: 0.5...max(editor.duration, 1.5)
+            )
+            Text("مدة المقطع بعد القصّ: \(timeLabel(editor.trimmedDuration)) — المنطقة المظللة في الخط الزمني خارج القصّ")
+                .font(.footnote)
+                .foregroundStyle(CC.dimText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer()
+        }
+        .padding(.top, 8)
+    }
+
+    private func sliderRow(
+        title: String,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>
+    ) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title).font(.subheadline)
+                Spacer()
+                Text(valueText)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(CC.accent)
             }
+            Slider(value: value, in: range)
+                .tint(CC.accent)
+                .environment(\.layoutDirection, .leftToRight)
         }
     }
 
-    private var trimSection: some View {
-        sectionCard("القصّ", systemImage: "scissors") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("البداية")
-                    Spacer()
-                    Text(timeLabel(editor.trimStart)).monospacedDigit()
+    // MARK: لوحة التنسيق
+
+    private var formatPanel: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 10) {
+                formatOption(title: "ملء 9:16", icon: "rectangle.portrait.fill", selected: editor.fillFrame) {
+                    editor.fillFrame = true
                 }
-                Slider(
-                    value: Binding(
-                        get: { editor.trimStart },
-                        set: {
-                            editor.trimStart = min($0, editor.trimEnd - 0.5)
-                            editor.seek(to: editor.trimStart)
-                        }
-                    ),
-                    in: 0...max(editor.duration - 0.5, 1)
-                )
-                HStack {
-                    Text("النهاية")
-                    Spacer()
-                    Text(timeLabel(editor.trimEnd)).monospacedDigit()
+                formatOption(title: "احتواء كامل", icon: "rectangle.portrait", selected: !editor.fillFrame) {
+                    editor.fillFrame = false
                 }
-                Slider(
-                    value: Binding(
-                        get: { editor.trimEnd },
-                        set: { editor.trimEnd = max($0, editor.trimStart + 0.5) }
-                    ),
-                    in: 0.5...max(editor.duration, 1.5)
-                )
-                Text("مدة المقطع بعد القصّ: \(timeLabel(editor.trimmedDuration))")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
+            Text(editor.fillFrame
+                 ? "يُقصّ الفيديو لملء إطار تيك توك العمودي بدون أشرطة سوداء."
+                 : "يظهر الفيديو كاملاً مع أشرطة سوداء عند الحاجة.")
+                .font(.footnote)
+                .foregroundStyle(CC.dimText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Toggle("دليل المنطقة الآمنة", isOn: $editor.showSafeArea)
+                .tint(CC.accent)
+            Text("أبعد النصوص عن أيقونات اليمين ومنطقة الوصف في الأسفل.")
+                .font(.footnote)
+                .foregroundStyle(CC.dimText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer()
         }
+        .padding(.top, 6)
     }
 
-    private var frameSection: some View {
-        sectionCard("الإطار والمنطقة الآمنة", systemImage: "rectangle.portrait") {
-            VStack(alignment: .leading, spacing: 12) {
-                Picker("وضع الإطار", selection: $editor.fillFrame) {
-                    Text("ملء 9:16").tag(true)
-                    Text("احتواء كامل").tag(false)
-                }
-                .pickerStyle(.segmented)
-                Text(editor.fillFrame
-                     ? "يُقصّ الفيديو لملء إطار تيك توك العمودي بدون أشرطة سوداء."
-                     : "يظهر الفيديو كاملاً مع أشرطة سوداء عند الحاجة.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Toggle("إظهار دليل المنطقة الآمنة", isOn: $editor.showSafeArea)
-                Text("أبعد النصوص عن الشريط الأيمن ومنطقة الوصف في الأسفل حتى لا تغطيها واجهة تيك توك.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+    private func formatOption(
+        title: String,
+        icon: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                Text(title).font(.subheadline.bold())
             }
+            .foregroundStyle(selected ? .black : .white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(selected ? CC.accent : CC.chipBG)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
+        .buttonStyle(.plain)
     }
 
-    private var textsSection: some View {
-        sectionCard("النصوص", systemImage: "textformat") {
-            VStack(alignment: .leading, spacing: 12) {
-                if editor.overlays.isEmpty {
-                    Text("لا توجد نصوص بعد. أضف نصاً واسحبه على المعاينة لتغيير موضعه.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(editor.overlays) { overlay in
-                        Button {
-                            editor.selectedOverlayID = overlay.id
-                        } label: {
-                            HStack {
-                                Text(overlay.text.isEmpty ? "(نص فارغ)" : overlay.text)
-                                    .font(ArabicFonts.swiftUIFont(id: overlay.fontID, size: 18))
-                                    .lineLimit(1)
-                                Spacer()
-                                if overlay.id == editor.selectedOverlayID {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.green)
-                                }
-                            }
-                            .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+    // MARK: لوحة الجودة
+
+    private var qualityPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            qualityRow("الأبعاد", "1080×1920 (9:16)")
+            qualityRow("الإطارات", "\(editor.exportFPS)fps بمعدل المصدر")
+            qualityRow("الصيغة", "MP4 عالي الجودة، ألوان SDR")
+            Text("عند النشر: More options ← فعّل Allow high-quality uploads، وأوقف Data Saver، وارفع على Wi-Fi.")
+                .font(.footnote)
+                .foregroundStyle(CC.dimText)
+            Button("كل النصائح والمواصفات") { showTips = true }
+                .font(.subheadline.bold())
+                .foregroundStyle(CC.accent)
+            Spacer()
+        }
+        .padding(.top, 6)
+    }
+
+    private func qualityRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).foregroundStyle(CC.dimText)
+            Spacer()
+            Text(value).bold()
+        }
+        .font(.subheadline)
+    }
+
+    // MARK: لوحة النص
+
+    private var textPanel: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
                 Button {
                     editor.addOverlay()
+                    textTab = .font
                 } label: {
-                    Label("إضافة نص", systemImage: "plus.circle.fill")
-                        .font(.headline)
+                    Label("إضافة نص", systemImage: "plus")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(CC.accent)
+                        .clipShape(Capsule())
                 }
-            }
-        }
-    }
-
-    private var overlayEditorSection: some View {
-        sectionCard("تحرير النص المحدد", systemImage: "pencil.and.outline") {
-            if let overlay = editor.selectedOverlay {
-                VStack(alignment: .leading, spacing: 16) {
+                if let overlay = editor.selectedOverlay {
                     TextField(
                         "اكتب النص هنا",
                         text: Binding(
                             get: { overlay.text },
                             set: { value in editor.updateSelected { $0.text = value } }
-                        ),
-                        axis: .vertical
+                        )
                     )
-                    .textFieldStyle(.roundedBorder)
-                    .font(ArabicFonts.swiftUIFont(id: overlay.fontID, size: 22))
+                    .font(ArabicFonts.swiftUIFont(id: overlay.fontID, size: 19))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(CC.chipBG)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .submitLabel(.done)
+                    Button(role: .destructive) {
+                        editor.deleteSelected()
+                    } label: {
+                        Image(systemName: "trash")
+                            .foregroundStyle(.red)
+                            .frame(width: 36, height: 36)
+                    }
+                    .accessibilityLabel("حذف النص المحدد")
+                } else {
+                    Text("أضف نصاً ثم اسحبه على المعاينة لتغيير موضعه")
+                        .font(.footnote)
+                        .foregroundStyle(CC.dimText)
+                    Spacer()
+                }
+            }
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("الخط").font(.subheadline.bold())
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                ForEach(ArabicFonts.all) { font in
-                                    Button {
-                                        editor.updateSelected { $0.fontID = font.id }
-                                    } label: {
-                                        Text(font.displayName)
-                                            .font(ArabicFonts.swiftUIFont(id: font.id, size: 22))
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 8)
-                                            .background(
-                                                overlay.fontID == font.id
-                                                    ? Color.accentColor.opacity(0.18)
-                                                    : Color(.tertiarySystemGroupedBackground)
-                                            )
-                                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                                            .overlay {
-                                                RoundedRectangle(cornerRadius: 12)
-                                                    .stroke(
-                                                        overlay.fontID == font.id ? Color.accentColor : Color.clear,
-                                                        lineWidth: 1.5
-                                                    )
-                                            }
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.vertical, 2)
+            if editor.selectedOverlay != nil {
+                HStack(spacing: 6) {
+                    textTabButton("الخط", tab: .font)
+                    textTabButton("الإطار", tab: .frame)
+                    textTabButton("اللون", tab: .color)
+                    textTabButton("الحجم والوقت", tab: .adjust)
+                }
+                Group {
+                    switch textTab {
+                    case .font: fontTab
+                    case .frame: frameTab
+                    case .color: colorTab
+                    case .adjust: adjustTab
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                Spacer()
+            }
+        }
+    }
+
+    private func textTabButton(_ title: String, tab: TextTab) -> some View {
+        Button {
+            textTab = tab
+        } label: {
+            Text(title)
+                .font(.footnote.bold())
+                .foregroundStyle(textTab == tab ? .black : .white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(textTab == tab ? CC.accent : CC.chipBG)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var fontTab: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(ArabicFonts.all) { font in
+                    let selected = editor.selectedOverlay?.fontID == font.id
+                    Button {
+                        editor.updateSelected { $0.fontID = font.id }
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text("أبجد")
+                                .font(ArabicFonts.swiftUIFont(id: font.id, size: 26))
+                            Text(font.displayName)
+                                .font(.caption2)
+                                .foregroundStyle(CC.dimText)
+                        }
+                        .foregroundStyle(.white)
+                        .frame(width: 84, height: 74)
+                        .background(selected ? CC.accent.opacity(0.22) : CC.chipBG)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(selected ? CC.accent : Color.clear, lineWidth: 2)
                         }
                     }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("حجم الخط").font(.subheadline.bold())
-                            Spacer()
-                            Text("\(Int(overlay.fontSize))").monospacedDigit()
+    private var frameTab: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(FrameStyle.allCases) { style in
+                    let selected = editor.selectedOverlay?.frameStyle == style
+                    Button {
+                        editor.updateSelected { $0.frameStyle = style }
+                    } label: {
+                        VStack(spacing: 6) {
+                            frameSample(style)
+                            Text(style.title)
+                                .font(.caption2)
+                                .foregroundStyle(CC.dimText)
+                                .lineLimit(1)
                         }
-                        Slider(
+                        .frame(width: 84, height: 74)
+                        .background(selected ? CC.accent.opacity(0.22) : CC.chipBG)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(selected ? CC.accent : Color.clear, lineWidth: 2)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func frameSample(_ style: FrameStyle) -> some View {
+        let label = Text("نص")
+            .font(.headline)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+        switch style {
+        case .none:
+            label
+        case .translucent:
+            label.background(Color.black.opacity(0.45))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        case .solid:
+            label.background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8).stroke(Color(white: 0.4), lineWidth: 1)
+                }
+        case .border:
+            label.overlay {
+                RoundedRectangle(cornerRadius: 8).stroke(CC.accent, lineWidth: 2)
+            }
+        case .shadow:
+            label.shadow(color: .black, radius: 4, y: 2)
+        case .bottomBar:
+            label.frame(maxWidth: .infinity)
+                .background(Color.black.opacity(0.55))
+        }
+    }
+
+    private var colorTab: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                ForEach(textColorPalette, id: \.self) { hex in
+                    let selected = editor.selectedOverlay?.colorHex == hex
+                    Button {
+                        editor.updateSelected { $0.colorHex = hex }
+                    } label: {
+                        Circle()
+                            .fill(Color(hex: hex))
+                            .frame(width: 44, height: 44)
+                            .overlay {
+                                Circle().stroke(
+                                    selected ? CC.accent : Color(white: 0.4),
+                                    lineWidth: selected ? 3 : 1
+                                )
+                            }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 10)
+            .padding(.horizontal, 2)
+        }
+    }
+
+    private var adjustTab: some View {
+        Group {
+            if let overlay = editor.selectedOverlay {
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 12) {
+                        sliderRow(
+                            title: "حجم الخط",
+                            valueText: "\(Int(overlay.fontSize))",
                             value: Binding(
                                 get: { overlay.fontSize },
                                 set: { value in editor.updateSelected { $0.fontSize = value } }
                             ),
-                            in: 36...150,
-                            step: 2
+                            range: 36...150
                         )
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("لون النص").font(.subheadline.bold())
-                        HStack(spacing: 10) {
-                            ForEach(textColorPalette, id: \.self) { hex in
-                                Button {
-                                    editor.updateSelected { $0.colorHex = hex }
-                                } label: {
-                                    Circle()
-                                        .fill(Color(hex: hex))
-                                        .frame(width: 34, height: 34)
-                                        .overlay {
-                                            Circle().stroke(
-                                                overlay.colorHex == hex ? Color.accentColor : Color.secondary.opacity(0.4),
-                                                lineWidth: overlay.colorHex == hex ? 3 : 1
-                                            )
-                                        }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("إطار النص").font(.subheadline.bold())
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                ForEach(FrameStyle.allCases) { style in
-                                    Button {
-                                        editor.updateSelected { $0.frameStyle = style }
-                                    } label: {
-                                        Text(style.title)
-                                            .font(.subheadline)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                            .background(
-                                                overlay.frameStyle == style
-                                                    ? Color.accentColor.opacity(0.18)
-                                                    : Color(.tertiarySystemGroupedBackground)
-                                            )
-                                            .clipShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("وقت الظهور والاختفاء").font(.subheadline.bold())
-                        HStack {
-                            Text("يظهر عند")
-                            Spacer()
-                            Text(timeLabel(overlay.startTime)).monospacedDigit()
-                        }
-                        Slider(
+                        sliderRow(
+                            title: "يظهر عند",
+                            valueText: timeLabel(overlay.startTime),
                             value: Binding(
                                 get: { overlay.startTime },
                                 set: { value in editor.updateSelected { $0.startTime = value } }
                             ),
-                            in: 0...max(editor.trimmedDuration, 0.1)
+                            range: 0...max(editor.trimmedDuration, 0.1)
                         )
-                        HStack {
-                            Text("يختفي عند")
-                            Spacer()
-                            Text(overlay.endTime > 0 ? timeLabel(overlay.endTime) : "نهاية المقطع")
-                                .monospacedDigit()
-                        }
-                        Slider(
+                        sliderRow(
+                            title: "يختفي عند",
+                            valueText: overlay.endTime > 0 ? timeLabel(overlay.endTime) : "نهاية المقطع",
                             value: Binding(
                                 get: { overlay.endTime > 0 ? overlay.endTime : editor.trimmedDuration },
                                 set: { value in
@@ -1181,98 +1585,303 @@ struct ContentView: View {
                                     }
                                 }
                             ),
-                            in: 0...max(editor.trimmedDuration, 0.1)
+                            range: 0...max(editor.trimmedDuration, 0.1)
                         )
-                        Text("الأوقات محسوبة من بداية المقطع بعد القصّ. حرّك مؤشر المعاينة لرؤية النص في وقته.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
                     }
-
-                    Button(role: .destructive) {
-                        editor.deleteSelected()
-                    } label: {
-                        Label("حذف هذا النص", systemImage: "trash")
-                    }
+                    .padding(.vertical, 2)
                 }
             }
         }
     }
+}
 
-    private var exportSection: some View {
-        sectionCard("التصدير", systemImage: "square.and.arrow.up") {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("1080×1920 • \(editor.exportFPS)fps بمعدل إطارات المصدر • MP4 عالي الجودة • النصوص محروقة في الفيديو")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+// MARK: - الخط الزمني (Timeline على أسلوب CapCut، اتجاهه LTR داخلياً)
 
-                if editor.isExporting {
-                    ProgressView(value: editor.exportProgress) {
-                        Text("جارٍ التصدير… \(Int(editor.exportProgress * 100))٪")
+struct TimelineView: View {
+    @ObservedObject var editor: EditorState
+    let onSelectOverlay: (UUID) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let total = max(editor.duration, 0.1)
+            ZStack(alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ruler(width: width, total: total)
+                    videoTrack(width: width, total: total)
+                    textTrack(width: width, total: total)
+                }
+                playhead(width: width, total: total)
+            }
+        }
+        .frame(height: 108)
+        .environment(\.layoutDirection, .leftToRight)
+    }
+
+    private func x(_ seconds: Double, width: CGFloat, total: Double) -> CGFloat {
+        CGFloat(min(max(seconds / total, 0), 1)) * width
+    }
+
+    // مسطرة الثواني
+    private func ruler(width: CGFloat, total: Double) -> some View {
+        let step = rulerStep(total: total)
+        let ticks = Array(stride(from: 0.0, through: total, by: step))
+        return ZStack(alignment: .topLeading) {
+            ForEach(ticks, id: \.self) { second in
+                VStack(spacing: 1) {
+                    Text("\(Int(second))s")
+                        .font(.system(size: 8).monospacedDigit())
+                        .foregroundStyle(CC.dimText)
+                    Rectangle()
+                        .fill(Color(white: 0.35))
+                        .frame(width: 1, height: 5)
+                }
+                .offset(x: min(x(second, width: width, total: total), width - 18))
+            }
+        }
+        .frame(width: width, height: 20, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .gesture(scrubGesture(width: width, total: total))
+    }
+
+    private func rulerStep(total: Double) -> Double {
+        switch total {
+        case ..<15: return 1
+        case ..<40: return 5
+        case ..<120: return 10
+        default: return 30
+        }
+    }
+
+    // شريط الفيديو بالصور المصغّرة ومنطقة القصّ
+    private func videoTrack(width: CGFloat, total: Double) -> some View {
+        ZStack(alignment: .topLeading) {
+            HStack(spacing: 0) {
+                if editor.thumbnails.isEmpty {
+                    Rectangle().fill(CC.trackBG)
+                } else {
+                    ForEach(Array(editor.thumbnails.enumerated()), id: \.offset) { _, image in
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: width / CGFloat(editor.thumbnails.count), height: 44)
+                            .clipped()
                     }
                 }
+            }
+            .frame(width: width, height: 44)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
+            // تعتيم ما قبل بداية القصّ وما بعد نهايته
+            Rectangle()
+                .fill(Color.black.opacity(0.65))
+                .frame(width: x(editor.trimStart, width: width, total: total), height: 44)
+            Rectangle()
+                .fill(Color.black.opacity(0.65))
+                .frame(width: max(width - x(editor.trimEnd, width: width, total: total), 0), height: 44)
+                .offset(x: x(editor.trimEnd, width: width, total: total))
+
+            // إطار منطقة القصّ
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.yellow, lineWidth: 2)
+                .frame(
+                    width: max(x(editor.trimEnd, width: width, total: total)
+                               - x(editor.trimStart, width: width, total: total), 4),
+                    height: 44
+                )
+                .offset(x: x(editor.trimStart, width: width, total: total))
+        }
+        .frame(width: width, height: 44, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .gesture(scrubGesture(width: width, total: total))
+    }
+
+    // مسار النصوص: شريحة لكل نص في موضع توقيته
+    private func textTrack(width: CGFloat, total: Double) -> some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(CC.trackBG.opacity(0.55))
+                .frame(width: width, height: 30)
+            if editor.overlays.isEmpty {
+                Text("مسار النصوص")
+                    .font(.caption2)
+                    .foregroundStyle(CC.dimText)
+                    .frame(width: width, height: 30)
+                    .environment(\.layoutDirection, .rightToLeft)
+            }
+            ForEach(editor.overlays) { overlay in
+                let start = editor.trimStart + overlay.startTime
+                let end = editor.trimStart + (overlay.endTime > 0 ? overlay.endTime : editor.trimmedDuration)
+                let chipX = x(start, width: width, total: total)
+                let chipW = max(x(end, width: width, total: total) - chipX, 34)
+                let selected = overlay.id == editor.selectedOverlayID
+                Text(overlay.text.isEmpty ? "نص" : overlay.text)
+                    .font(ArabicFonts.swiftUIFont(id: overlay.fontID, size: 13))
+                    .foregroundStyle(selected ? .black : .white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .frame(width: chipW, height: 26)
+                    .background(selected ? CC.accent : Color(red: 0.15, green: 0.45, blue: 0.50))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .offset(x: min(chipX, max(width - chipW, 0)), y: 2)
+                    .onTapGesture {
+                        onSelectOverlay(overlay.id)
+                        editor.scrub(to: min(max(start, editor.trimStart), editor.trimEnd))
+                    }
+            }
+        }
+        .frame(width: width, height: 30, alignment: .topLeading)
+    }
+
+    // مؤشر التشغيل
+    private func playhead(width: CGFloat, total: Double) -> some View {
+        let px = x(editor.currentTime, width: width, total: total)
+        return ZStack(alignment: .top) {
+            Rectangle()
+                .fill(Color.white)
+                .frame(width: 2, height: 108)
+            Circle()
+                .fill(Color.white)
+                .frame(width: 10, height: 10)
+                .offset(y: -2)
+        }
+        .frame(width: 12, height: 108)
+        .offset(x: px - 6)
+        .allowsHitTesting(false)
+    }
+
+    private func scrubGesture(width: CGFloat, total: Double) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                let fraction = min(max(value.location.x / width, 0), 1)
+                editor.scrub(to: Double(fraction) * total)
+            }
+    }
+}
+
+// MARK: - ورقة التصدير
+
+struct ExportSheet: View {
+    @ObservedObject var editor: EditorState
+    @Environment(\.dismiss) private var dismiss
+    @State private var showShareSheet = false
+
+    var body: some View {
+        VStack(spacing: 18) {
+            HStack {
+                Text("التصدير")
+                    .font(.title3.bold())
+                Spacer()
                 Button {
-                    Task { await editor.exportVideo() }
+                    dismiss()
                 } label: {
-                    Label("تصدير بجودة عالية", systemImage: "wand.and.stars")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(CC.dimText)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(editor.isExporting || editor.trimmedDuration <= 0)
+                .disabled(editor.isExporting)
+            }
 
-                if let info = editor.exportedInfo {
-                    Label("الملف المصدّر: \(info)", systemImage: "checkmark.seal.fill")
+            VStack(spacing: 8) {
+                specRow("الأبعاد", "1080×1920 (9:16)")
+                specRow("الإطارات", "\(editor.exportFPS)fps بمعدل المصدر")
+                specRow("الصيغة", "MP4 عالي الجودة • ألوان SDR")
+                specRow("المدة", "\(Int(editor.trimmedDuration.rounded())) ثانية")
+            }
+            .padding(16)
+            .background(CC.panelBG)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            if editor.isExporting {
+                VStack(spacing: 10) {
+                    ProgressView(value: editor.exportProgress)
+                        .tint(CC.accent)
+                    Text("جارٍ التصدير… \(Int(editor.exportProgress * 100))٪")
                         .font(.subheadline)
-                        .foregroundStyle(.green)
+                        .foregroundStyle(CC.dimText)
                 }
-
-                if editor.exportedURL != nil {
+                .padding(.vertical, 8)
+            } else if editor.exportedURL != nil {
+                VStack(spacing: 12) {
+                    Label("تم التصدير بنجاح", systemImage: "checkmark.seal.fill")
+                        .font(.headline)
+                        .foregroundStyle(.green)
+                    if let info = editor.exportedInfo {
+                        Text(info)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(CC.dimText)
+                    }
                     HStack(spacing: 12) {
                         Button {
                             Task { await editor.saveExportedToPhotos() }
                         } label: {
                             Label("حفظ في الصور", systemImage: "photo.badge.plus")
+                                .font(.headline)
+                                .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, 14)
+                                .background(CC.chipBG)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
-                        .buttonStyle(.bordered)
-
                         Button {
                             showShareSheet = true
                         } label: {
                             Label("مشاركة / تيك توك", systemImage: "square.and.arrow.up")
+                                .font(.headline.bold())
+                                .foregroundStyle(.black)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, 14)
+                                .background(CC.accent)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
-                        .buttonStyle(.borderedProminent)
                     }
+                    Button("إعادة التصدير") {
+                        Task { await editor.exportVideo() }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(CC.dimText)
                 }
+            } else {
+                Button {
+                    Task { await editor.exportVideo() }
+                } label: {
+                    Label("بدء التصدير بجودة عالية", systemImage: "wand.and.stars")
+                        .font(.headline.bold())
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(CC.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .disabled(editor.trimmedDuration <= 0)
+            }
+
+            Text("عند النشر على تيك توك: افتح More options وفعّل Allow high-quality uploads، وأوقف Data Saver، وارفع على Wi-Fi قوي.")
+                .font(.footnote)
+                .foregroundStyle(CC.dimText)
+                .multilineTextAlignment(.center)
+
+            Spacer()
+            RightsFooterView()
+        }
+        .padding(20)
+        .background(Color.black)
+        .foregroundStyle(.white)
+        .presentationDetents([.medium, .large])
+        .sheet(isPresented: $showShareSheet) {
+            if let url = editor.exportedURL {
+                ShareSheet(items: [url])
             }
         }
     }
 
-    private var tipsSection: some View {
-        sectionCard("رفع عالي الجودة على تيك توك", systemImage: "sparkles") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("تيك توك يعيد ترميز كل فيديو يُرفع إليه، ولا توجد مواصفات تمنع ذلك نهائياً. لكن التصدير الصحيح يقلّل فقد الجودة كثيراً:")
-                bullet("صدّر 1080×1920 بمعدل إطارات المصدر نفسه حتى 60fps، ولا ترفع مقطع 30fps إلى 60.")
-                bullet("عند النشر افتح More options وفعّل Allow high-quality uploads.")
-                bullet("أوقف Data Saver من إعدادات تيك توك، وارفع على Wi-Fi قوي.")
-                bullet("أبعد النصوص عن أيقونات اليمين ومنطقة الوصف في الأسفل.")
-                Button("كل النصائح والمواصفات") { showTips = true }
-                    .font(.subheadline.bold())
-            }
-            .font(.subheadline)
+    private func specRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).foregroundStyle(CC.dimText)
+            Spacer()
+            Text(value).bold()
         }
-    }
-
-    private func bullet(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text("•")
-            Text(text)
-        }
+        .font(.subheadline)
     }
 }
 
