@@ -18,22 +18,20 @@ targets:
       - DuplicateContactsApp.swift
       - ContentView.swift
       - Assets.xcassets
-      - Fonts
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: مونتاج
-        CFBundleShortVersionString: "1.2"
-        CFBundleVersion: "3"
+        CFBundleDisplayName: تفعيل H9
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
         UILaunchScreen:
           UIColorName: AccentColor
-        NSPhotoLibraryAddUsageDescription: يحتاج مونتاج إلى إذن حفظ الفيديو بعد التصدير في مكتبة الصور حتى تقدر ترفعه على تيك توك.
-        NSPhotoLibraryUsageDescription: يحتاج مونتاج إلى الوصول لمكتبة الصور لاختيار الفيديو الذي تريد تحريره. لا تُرفع مقاطعك إلى أي جهة.
+        NSBluetoothAlwaysUsageDescription: يحتاج التطبيق إلى البلوتوث للبحث عن جهاز EDIAG Plus والاتصال به وقراءة خدماته فقط، دون إرسال أي أوامر إلى الجهاز أو السيارة.
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.tikmontage
-        MARKETING_VERSION: "1.2"
-        CURRENT_PROJECT_VERSION: "3"
+        PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.ediagh9
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: "NO"

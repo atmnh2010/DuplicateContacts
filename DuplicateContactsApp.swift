@@ -2,11 +2,6 @@ import SwiftUI
 
 @main
 struct DuplicateContactsApp: App {
-    init() {
-        // تسجيل الخطوط العربية المضمّنة قبل عرض أي واجهة.
-        ArabicFonts.registerAll()
-    }
-
     var body: some Scene {
         WindowGroup {
             ContentView()
