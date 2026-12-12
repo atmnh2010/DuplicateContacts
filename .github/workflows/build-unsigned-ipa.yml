@@ -47,9 +47,9 @@ jobs:
               for y in range(h):
                   row = bytearray([0])
                   for x in range(w):
-                      r, g, b = 0, min(150 + y // 12, 255), 170
-                      if (x - 512) ** 2 + (y - 400) ** 2 < 170 ** 2 or ((x - 512) / 330) ** 2 + ((y - 860) / 260) ** 2 < 1:
-                          r, g, b = 255, 255, 255
+                      r, g, b = 18, 18, 24
+                      if 380 <= x <= 700 and abs(y - 512) <= (700 - x) * 0.62:
+                          r, g, b = 0, 200, 190
                       row += bytes((r, g, b))
                   rows.append(bytes(row))
               def chunk(t, data):
@@ -58,6 +58,32 @@ jobs:
               with open(path, "wb") as f:
                   f.write(png)
           PY
+
+      - name: Download Arabic fonts (OFL)
+        run: |
+          set -euo pipefail
+          mkdir -p Fonts
+          base="https://raw.githubusercontent.com/google/fonts/main/ofl"
+          # family-dir:font-file pairs, static bold weights from google/fonts.
+          fonts=(
+            "tajawal:Tajawal-Bold.ttf"
+            "almarai:Almarai-ExtraBold.ttf"
+            "amiri:Amiri-Bold.ttf"
+            "arefruqaa:ArefRuqaa-Bold.ttf"
+            "rakkas:Rakkas-Regular.ttf"
+            "katibeh:Katibeh-Regular.ttf"
+            "mirza:Mirza-Bold.ttf"
+          )
+          for entry in "${fonts[@]}"; do
+            family="${entry%%:*}"
+            file="${entry##*:}"
+            echo "Downloading $file"
+            curl -fL --retry 3 -o "Fonts/$file" "$base/$family/$file"
+            curl -fL --retry 3 -o "Fonts/${family}-OFL.txt" "$base/$family/OFL.txt"
+            test -s "Fonts/$file"
+            test -s "Fonts/${family}-OFL.txt"
+          done
+          ls -lh Fonts
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
