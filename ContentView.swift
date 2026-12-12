@@ -27,6 +27,9 @@ enum ArabicFonts {
         ArabicFont(id: "Rakkas-Regular", displayName: "رقّاص", fileName: "Rakkas-Regular.ttf"),
         ArabicFont(id: "Katibeh-Regular", displayName: "كاتبه", fileName: "Katibeh-Regular.ttf"),
         ArabicFont(id: "Mirza-Bold", displayName: "ميرزا", fileName: "Mirza-Bold.ttf"),
+        ArabicFont(id: "TheYearofTheCamel-Regular", displayName: "عام الإبل", fileName: "TheYearofTheCamel-Regular.otf"),
+        ArabicFont(id: "TheYearofTheCamel-Medium", displayName: "عام الإبل متوسط", fileName: "TheYearofTheCamel-Medium.otf"),
+        ArabicFont(id: "TheYearofTheCamel-Bold", displayName: "عام الإبل ثقيل", fileName: "TheYearofTheCamel-Bold.otf"),
     ]
 
     /// اسم PostScript الفعلي لكل ملف بعد التسجيل (قد يختلف عن اسم الملف).
@@ -49,9 +52,10 @@ enum ArabicFonts {
 
     private static func fontURL(fileName: String) -> URL? {
         let base = (fileName as NSString).deletingPathExtension
+        let ext = (fileName as NSString).pathExtension
         // الخطوط قد تكون في مجلد Fonts داخل الحزمة أو في جذرها حسب طريقة النسخ.
-        return Bundle.main.url(forResource: base, withExtension: "ttf", subdirectory: "Fonts")
-            ?? Bundle.main.url(forResource: base, withExtension: "ttf")
+        return Bundle.main.url(forResource: base, withExtension: ext, subdirectory: "Fonts")
+            ?? Bundle.main.url(forResource: base, withExtension: ext)
     }
 
     static func uiFont(id: String, size: CGFloat) -> UIFont {
@@ -717,6 +721,8 @@ struct OverlayTextView: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
+            .padding(14)
+            .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -1075,6 +1081,7 @@ struct EditorView: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(Color(white: 0.25), lineWidth: 1)
             }
+            .environment(\.layoutDirection, .leftToRight)
             .coordinateSpace(name: "preview")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
