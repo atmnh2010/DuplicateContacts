@@ -346,13 +346,13 @@ extension EditorState {
             let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compVideo)
             layerInstruction.setTransform(transform, at: .zero)
             instruction.layerInstructions = [layerInstruction]
+            instruction.backgroundColor = UIColor.black.cgColor
 
             let videoComposition = AVMutableVideoComposition()
             videoComposition.renderSize = renderSize
             videoComposition.renderScale = 1
             videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(exportFPS))
             videoComposition.instructions = [instruction]
-            videoComposition.backgroundColor = UIColor.black.cgColor
             // SDR / Rec.709 لتقليل تغيّر الألوان عند إعادة ترميز تيك توك.
             videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
             videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
