@@ -18,20 +18,22 @@ targets:
       - DuplicateContactsApp.swift
       - ContentView.swift
       - Assets.xcassets
+      - Fonts
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: ccontact
-        CFBundleShortVersionString: "2.1.2"
-        CFBundleVersion: "5"
+        CFBundleDisplayName: مونتاج
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
         UILaunchScreen:
           UIColorName: AccentColor
-        NSContactsUsageDescription: يحتاج منظّف جهات الاتصال إلى الوصول لجهات اتصالك لعرضها واكتشاف المكرر منها ودمجه أو حذفه بطلبك. تبقى بياناتك على جهازك ولا تُرسل إلى أي جهة.
+        NSPhotoLibraryAddUsageDescription: يحتاج مونتاج إلى إذن حفظ الفيديو بعد التصدير في مكتبة الصور حتى تقدر ترفعه على تيك توك.
+        NSPhotoLibraryUsageDescription: يحتاج مونتاج إلى الوصول لمكتبة الصور لاختيار الفيديو الذي تريد تحريره. لا تُرفع مقاطعك إلى أي جهة.
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.duplicatecontacts
-        MARKETING_VERSION: "2.1.2"
-        CURRENT_PROJECT_VERSION: "5"
+        PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.tikmontage
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: "NO"

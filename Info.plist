@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>ar</string>
 	<key>CFBundleDisplayName</key>
-	<string>ccontact</string>
+	<string>مونتاج</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -17,13 +17,15 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.1.2</string>
+	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<key>NSContactsUsageDescription</key>
-	<string>يحتاج منظّف جهات الاتصال إلى الوصول لجهات اتصالك لعرضها واكتشاف المكرر منها ودمجه أو حذفه بطلبك. تبقى بياناتك على جهازك ولا تُرسل إلى أي جهة.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>يحتاج مونتاج إلى إذن حفظ الفيديو بعد التصدير في مكتبة الصور حتى تقدر ترفعه على تيك توك.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>يحتاج مونتاج إلى الوصول لمكتبة الصور لاختيار الفيديو الذي تريد تحريره. لا تُرفع مقاطعك إلى أي جهة.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -37,8 +39,6 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>
