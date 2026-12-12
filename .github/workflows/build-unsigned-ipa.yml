@@ -59,37 +59,6 @@ jobs:
                   f.write(png)
           PY
 
-      - name: Download Arabic fonts (OFL)
-        run: |
-          set -euo pipefail
-          mkdir -p Fonts
-          base="https://raw.githubusercontent.com/google/fonts/main/ofl"
-          # family-dir:font-file pairs, static bold weights from google/fonts.
-          fonts=(
-            "tajawal:Tajawal-Bold.ttf"
-            "almarai:Almarai-ExtraBold.ttf"
-            "amiri:Amiri-Bold.ttf"
-            "arefruqaa:ArefRuqaa-Bold.ttf"
-            "rakkas:Rakkas-Regular.ttf"
-            "katibeh:Katibeh-Regular.ttf"
-            "mirza:Mirza-Bold.ttf"
-          )
-          for entry in "${fonts[@]}"; do
-            family="${entry%%:*}"
-            file="${entry##*:}"
-            echo "Downloading $file"
-            curl -fL --retry 3 -o "Fonts/$file" "$base/$family/$file"
-            curl -fL --retry 3 -o "Fonts/${family}-OFL.txt" "$base/$family/OFL.txt"
-            test -s "Fonts/$file"
-            test -s "Fonts/${family}-OFL.txt"
-          done
-          # خط عام الإبل (وزارة الثقافة، متاح مجاناً) مرفوع في جذر المستودع.
-          cp TheYearofTheCamel-Regular.otf TheYearofTheCamel-Medium.otf TheYearofTheCamel-Bold.otf Fonts/
-          test -s Fonts/TheYearofTheCamel-Regular.otf
-          test -s Fonts/TheYearofTheCamel-Medium.otf
-          test -s Fonts/TheYearofTheCamel-Bold.otf
-          ls -lh Fonts
-
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
