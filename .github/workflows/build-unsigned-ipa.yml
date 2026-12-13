@@ -34,7 +34,7 @@ jobs:
           files = {
               "Assets.xcassets/Contents.json": {"info": {"author": "xcode", "version": 1}},
               "Assets.xcassets/AppIcon.appiconset/Contents.json": {"images": [{"filename": "icon-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}], "info": {"author": "xcode", "version": 1}},
-              "Assets.xcassets/AccentColor.colorset/Contents.json": {"colors": [{"color": {"color-space": "srgb", "components": {"alpha": "1.000", "blue": "0.667", "green": "0.588", "red": "0.000"}}, "idiom": "universal"}], "info": {"author": "xcode", "version": 1}},
+              "Assets.xcassets/AccentColor.colorset/Contents.json": {"colors": [{"color": {"color-space": "srgb", "components": {"alpha": "1.000", "blue": "0.45", "green": "0.80", "red": "0.10"}}, "idiom": "universal"}], "info": {"author": "xcode", "version": 1}},
           }
           for p, data in files.items():
               if not os.path.exists(p):
@@ -47,9 +47,9 @@ jobs:
               for y in range(h):
                   row = bytearray([0])
                   for x in range(w):
-                      r, g, b = 18, 18, 24
+                      r, g, b = 10, 60, 50
                       if 380 <= x <= 700 and abs(y - 512) <= (700 - x) * 0.62:
-                          r, g, b = 0, 200, 190
+                          r, g, b = 60, 230, 160
                       row += bytes((r, g, b))
                   rows.append(bytes(row))
               def chunk(t, data):
