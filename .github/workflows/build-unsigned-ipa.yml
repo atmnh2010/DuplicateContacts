@@ -11,6 +11,7 @@ on:
       - 'Info.plist'
       - 'project.yml'
       - 'Assets.xcassets/**'
+      - 'AppIcon.png'
       - '.github/workflows/build-unsigned-ipa.yml'
 
 jobs:
@@ -24,7 +25,7 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Generate app icon if missing
+      - name: Prepare app icon and assets
         run: |
           python3 - <<'PY'
           import os, struct, zlib
@@ -40,24 +41,9 @@ jobs:
               if not os.path.exists(p):
                   with open(p, "w") as fh:
                       json.dump(data, fh)
-          path = "Assets.xcassets/AppIcon.appiconset/icon-1024.png"
-          if not os.path.exists(path):
-              w = h = 1024
-              rows = []
-              for y in range(h):
-                  row = bytearray([0])
-                  for x in range(w):
-                      r, g, b = 10, 60, 50
-                      if 380 <= x <= 700 and abs(y - 512) <= (700 - x) * 0.62:
-                          r, g, b = 60, 230, 160
-                      row += bytes((r, g, b))
-                  rows.append(bytes(row))
-              def chunk(t, data):
-                  return struct.pack(">I", len(data)) + t + data + struct.pack(">I", zlib.crc32(t + data) & 0xffffffff)
-              png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b"")
-              with open(path, "wb") as f:
-                  f.write(png)
           PY
+          cp AppIcon.png Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          test -s Assets.xcassets/AppIcon.appiconset/icon-1024.png
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
