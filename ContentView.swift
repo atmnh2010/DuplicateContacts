@@ -3,6 +3,8 @@ import MapKit
 import CoreLocation
 import AudioToolbox
 import UniformTypeIdentifiers
+import MapLibre
+import Network
 
 // MARK: - النماذج
 
@@ -82,6 +84,19 @@ enum MapKind: String, CaseIterable, Identifiable {
     }
 }
 
+enum MapEngine: String, CaseIterable, Identifiable {
+    case apple, offline
+    var id: String { rawValue }
+    var title: String { self == .apple ? "أبل" : "بدون نت" }
+    var symbol: String { self == .apple ? "apple.logo" : "wifi.slash" }
+}
+
+enum OfflineStyle {
+    static let liberty = URL(string: "https://tiles.openfreemap.org/styles/liberty")!
+    static let dark = URL(string: "https://tiles.openfreemap.org/styles/dark")!
+    static func url(darkMode: Bool) -> URL { darkMode ? dark : liberty }
+}
+
 // MARK: - تنسيق وحسابات
 
 enum Fmt {
@@ -151,6 +166,7 @@ final class Store: ObservableObject {
     @Published var selectedTab: Int = 0
     @Published var previewRoute: SavedRoute? = nil
     @Published var centerRequest: (coordinate: CLLocationCoordinate2D, token: UUID)? = nil
+    @Published var boundsRequest: (sw: CLLocationCoordinate2D, ne: CLLocationCoordinate2D, token: UUID)? = nil
 
     private var routesURL: URL { docs.appendingPathComponent("routes.json") }
     private var placesURL: URL { docs.appendingPathComponent("places.json") }
@@ -194,6 +210,11 @@ final class Store: ObservableObject {
     }
     func showOnMap(coordinate: CLLocationCoordinate2D) {
         centerRequest = (coordinate, UUID())
+        selectedTab = 0
+    }
+    func showBoundsOnOfflineMap(sw: CLLocationCoordinate2D, ne: CLLocationCoordinate2D) {
+        UserDefaults.standard.set(MapEngine.offline.rawValue, forKey: "mapEngine")
+        boundsRequest = (sw, ne, UUID())
         selectedTab = 0
     }
 }
@@ -255,6 +276,7 @@ final class Tracker: NSObject, ObservableObject, CLLocationManagerDelegate {
             "alarmDistance": 50.0,
             "markerStyle": MarkerStyle.arrow.rawValue,
             "mapKind": MapKind.hybrid.rawValue,
+            "mapEngine": MapEngine.apple.rawValue,
             "appearanceMode": "light",
             "followMe": true
         ])
@@ -756,6 +778,367 @@ struct MapViewRepresentable: UIViewRepresentable {
     }
 }
 
+// MARK: - خرائط بدون إنترنت (MapLibre + OpenFreeMap)
+
+struct OfflineRegionContext: Codable {
+    var id: String
+    var name: String
+    var createdAt: Date
+    var swLat: Double
+    var swLon: Double
+    var neLat: Double
+    var neLon: Double
+    var maxZoom: Double
+    var style: String   // liberty أو dark
+}
+
+struct OfflineRegionGroup: Identifiable {
+    var id: String
+    var name: String
+    var createdAt: Date
+    var sw: CLLocationCoordinate2D
+    var ne: CLLocationCoordinate2D
+    var maxZoom: Double
+    var packs: [MLNOfflinePack]
+    var completed: UInt64 { packs.reduce(0) { $0 + $1.progress.countOfResourcesCompleted } }
+    var expected: UInt64 { packs.reduce(0) { $0 + $1.progress.countOfResourcesExpected } }
+    var bytes: UInt64 { packs.reduce(0) { $0 + $1.progress.countOfBytesCompleted } }
+    var isComplete: Bool { !packs.isEmpty && packs.allSatisfy { $0.state == .complete } }
+    var isActive: Bool { packs.contains { $0.state == .active } }
+    var fraction: Double {
+        guard expected > 0, expected < UInt64.max / 2 else { return isComplete ? 1 : 0 }
+        return min(1, Double(completed) / Double(expected))
+    }
+    var stateTitle: String {
+        if isComplete { return "مكتملة — تعمل بدون نت" }
+        if isActive { return "جارٍ التنزيل…" }
+        return "متوقفة — اضغط استئناف وأنت عندك نت"
+    }
+}
+
+enum TileMath {
+    /// تقدير عدد البلاطات في هرم من minZoom إلى maxZoom داخل الحدود (Web Mercator).
+    static func estimate(sw: CLLocationCoordinate2D, ne: CLLocationCoordinate2D,
+                         minZoom: Int, maxZoom: Int) -> Int {
+        var total = 0
+        for z in minZoom...maxZoom {
+            let n = pow(2.0, Double(z))
+            func xTile(_ lon: Double) -> Int {
+                Int(floor((lon + 180) / 360 * n))
+            }
+            func yTile(_ lat: Double) -> Int {
+                let r = max(-85.05, min(85.05, lat)) * .pi / 180
+                return Int(floor((1 - log(tan(r) + 1 / cos(r)) / .pi) / 2 * n))
+            }
+            let xs = max(1, abs(xTile(ne.longitude) - xTile(sw.longitude)) + 1)
+            let ys = max(1, abs(yTile(sw.latitude) - yTile(ne.latitude)) + 1)
+            total += xs * ys
+        }
+        return total
+    }
+    static func estimatedBytes(tiles: Int) -> Double {
+        // متوسط تقريبي لبلاطة متجهات + ملفات النمط والخطوط
+        Double(tiles) * 25_000 + 2_000_000
+    }
+    static func sizeText(_ bytes: Double) -> String {
+        if bytes < 1_000_000 { return "\(Int(bytes / 1000)) كيلوبايت" }
+        return String(format: "%.1f ميغابايت", bytes / 1_000_000)
+    }
+}
+
+final class OfflineManager: ObservableObject {
+    static let shared = OfflineManager()
+    @Published var groups: [OfflineRegionGroup] = []
+    @Published var lastError: String? = nil
+    @Published var isOnline: Bool = true
+    // آخر حدود ظاهرة في خريطة MapLibre (لزر حفظ المنطقة الحالية)
+    @Published var visibleSW: CLLocationCoordinate2D? = nil
+    @Published var visibleNE: CLLocationCoordinate2D? = nil
+    @Published var visibleZoom: Double = 12
+
+    private let monitor = NWPathMonitor()
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async { self?.isOnline = path.status == .satisfied }
+        }
+        monitor.start(queue: DispatchQueue(label: "net.monitor"))
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: NSNotification.Name.MLNOfflinePackProgressChanged, object: nil, queue: .main
+        ) { [weak self] _ in self?.reload() })
+        observers.append(center.addObserver(
+            forName: NSNotification.Name.MLNOfflinePackError, object: nil, queue: .main
+        ) { [weak self] note in
+            let err = note.userInfo?.values.compactMap { $0 as? Error }.first
+            self?.lastError = "تعذر تنزيل المنطقة. تأكد من اتصال الإنترنت ثم اضغط استئناف."
+                + (err.map { " (\($0.localizedDescription))" } ?? "")
+            self?.reload()
+        })
+        observers.append(center.addObserver(
+            forName: NSNotification.Name.MLNOfflinePackMaximumMapboxTilesReached, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.lastError = "وصلت المنطقة لحد البلاطات الأقصى. صغّر المنطقة أو قلّل مستوى التفاصيل."
+            self?.reload()
+        })
+        reload()
+    }
+
+    func reload() {
+        let packs = MLNOfflineStorage.shared.packs ?? []
+        var byID: [String: (ctx: OfflineRegionContext, packs: [MLNOfflinePack])] = [:]
+        for pack in packs {
+            guard let ctx = try? JSONDecoder().decode(OfflineRegionContext.self, from: pack.context)
+            else { continue }
+            if byID[ctx.id] == nil { byID[ctx.id] = (ctx, []) }
+            byID[ctx.id]?.packs.append(pack)
+            if pack.state == .unknown { pack.requestProgress() }
+        }
+        groups = byID.values.map { entry in
+            OfflineRegionGroup(
+                id: entry.ctx.id, name: entry.ctx.name, createdAt: entry.ctx.createdAt,
+                sw: CLLocationCoordinate2D(latitude: entry.ctx.swLat, longitude: entry.ctx.swLon),
+                ne: CLLocationCoordinate2D(latitude: entry.ctx.neLat, longitude: entry.ctx.neLon),
+                maxZoom: entry.ctx.maxZoom, packs: entry.packs)
+        }.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// ينزّل المنطقة بنمطي النهار والليل معاً حتى تعمل دون اتصال في الوضعين.
+    func download(name: String, sw: CLLocationCoordinate2D, ne: CLLocationCoordinate2D, maxZoom: Double) {
+        lastError = nil
+        let groupID = UUID().uuidString
+        let minZoom = max(0, maxZoom - 5)
+        let bounds = MLNCoordinateBounds(sw: sw, ne: ne)
+        for (styleName, styleURL) in [("liberty", OfflineStyle.liberty), ("dark", OfflineStyle.dark)] {
+            let ctx = OfflineRegionContext(
+                id: groupID, name: name, createdAt: Date(),
+                swLat: sw.latitude, swLon: sw.longitude,
+                neLat: ne.latitude, neLon: ne.longitude,
+                maxZoom: maxZoom, style: styleName)
+            guard let data = try? JSONEncoder().encode(ctx) else { continue }
+            let region = MLNTilePyramidOfflineRegion(
+                styleURL: styleURL, bounds: bounds,
+                fromZoomLevel: minZoom, toZoomLevel: maxZoom)
+            MLNOfflineStorage.shared.addPack(for: region, withContext: data) { [weak self] pack, error in
+                DispatchQueue.main.async {
+                    if let error = error {
+                        self?.lastError = "تعذر بدء التنزيل: \(error.localizedDescription)"
+                    }
+                    pack?.resume()
+                    self?.reload()
+                }
+            }
+        }
+    }
+
+    func suspend(_ group: OfflineRegionGroup) {
+        group.packs.forEach { $0.suspend() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.reload() }
+    }
+    func resume(_ group: OfflineRegionGroup) {
+        lastError = nil
+        group.packs.forEach { $0.resume() }
+        reload()
+    }
+    func delete(_ group: OfflineRegionGroup) {
+        for pack in group.packs {
+            MLNOfflineStorage.shared.removePack(pack, withCompletionHandler: { [weak self] _ in
+                DispatchQueue.main.async { self?.reload() }
+            })
+        }
+        groups.removeAll { $0.id == group.id }
+    }
+}
+
+// MARK: - خريطة MapLibre (بدون نت)
+
+final class MLNRouteLine: MLNPolyline {
+    var specID = ""
+    var strokeColor: UIColor = .orange
+    var width: CGFloat = 5
+    var coordCount = 0
+    var lastCoord: CLLocationCoordinate2D? = nil
+}
+final class MLNMapPin: MLNPointAnnotation {
+    var specID = ""
+    var kind: AnnotationKind = .waypoint
+}
+
+struct OfflineMapRepresentable: UIViewRepresentable {
+    var darkMode: Bool
+    var overlays: [OverlaySpec]
+    var annotations: [AnnotationSpec]
+    var followCoordinate: CLLocationCoordinate2D?
+    var centerRequest: (coordinate: CLLocationCoordinate2D, token: UUID)?
+    var boundsRequest: (sw: CLLocationCoordinate2D, ne: CLLocationCoordinate2D, token: UUID)?
+    var onUserPan: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onUserPan: onUserPan) }
+
+    func makeUIView(context: Context) -> MLNMapView {
+        let map = MLNMapView(frame: .zero, styleURL: OfflineStyle.url(darkMode: darkMode))
+        map.delegate = context.coordinator
+        map.showsUserLocation = false
+        map.setCenter(CLLocationCoordinate2D(latitude: 24.7136, longitude: 46.6753),
+                      zoomLevel: 9, animated: false)
+        let pan = UIPanGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.panned(_:)))
+        pan.delegate = context.coordinator
+        map.addGestureRecognizer(pan)
+        return map
+    }
+
+    func updateUIView(_ map: MLNMapView, context: Context) {
+        context.coordinator.onUserPan = onUserPan
+        let wantedStyle = OfflineStyle.url(darkMode: darkMode)
+        if map.styleURL != wantedStyle { map.styleURL = wantedStyle }
+
+        // الخطوط: مزامنة بالمعرّف
+        let wantedLines = Dictionary(uniqueKeysWithValues: overlays.map { ($0.id, $0) })
+        let existingLines = (map.overlays ?? []).compactMap { $0 as? MLNRouteLine }
+        for line in existingLines {
+            if let spec = wantedLines[line.specID] {
+                let lastSame: Bool = {
+                    guard let p = line.lastCoord, let last = spec.coordinates.last else { return false }
+                    return abs(p.latitude - last.latitude) < 0.0000001
+                        && abs(p.longitude - last.longitude) < 0.0000001
+                }()
+                if line.coordCount != spec.coordinates.count || !lastSame {
+                    map.removeOverlay(line)
+                    map.addOverlay(makeLine(spec))
+                }
+            } else {
+                map.removeOverlay(line)
+            }
+        }
+        let lineIDs = Set(existingLines.map { $0.specID })
+        for spec in overlays where !lineIDs.contains(spec.id) && spec.coordinates.count >= 2 {
+            map.addOverlay(makeLine(spec))
+        }
+
+        // العلامات: مزامنة بالمعرّف
+        let wanted = Dictionary(uniqueKeysWithValues: annotations.map { ($0.id, $0) })
+        var existing: [String: MLNMapPin] = [:]
+        for ann in map.annotations ?? [] {
+            guard let pin = ann as? MLNMapPin else { continue }
+            if wanted[pin.specID] == nil { map.removeAnnotation(pin) } else { existing[pin.specID] = pin }
+        }
+        for spec in annotations {
+            if let pin = existing[spec.id] {
+                pin.coordinate = spec.coordinate
+                pin.title = spec.title
+                if pin.kind != spec.kind {
+                    pin.kind = spec.kind
+                    if let view = map.view(for: pin) as? MLNPinView {
+                        view.setImage(MarkerImages.image(for: spec.kind))
+                    }
+                }
+                if case .user(_, let rotation) = spec.kind, let view = map.view(for: pin) {
+                    view.transform = CGAffineTransform(rotationAngle: CGFloat(rotation * .pi / 180))
+                }
+            } else {
+                let pin = MLNMapPin()
+                pin.coordinate = spec.coordinate
+                pin.specID = spec.id
+                pin.kind = spec.kind
+                pin.title = spec.title
+                map.addAnnotation(pin)
+            }
+        }
+
+        if let req = boundsRequest, context.coordinator.lastBoundsToken != req.token {
+            context.coordinator.lastBoundsToken = req.token
+            map.setVisibleCoordinateBounds(
+                MLNCoordinateBounds(sw: req.sw, ne: req.ne),
+                edgePadding: UIEdgeInsets(top: 60, left: 30, bottom: 220, right: 30),
+                animated: true)
+        } else if let req = centerRequest, context.coordinator.lastCenterToken != req.token {
+            context.coordinator.lastCenterToken = req.token
+            map.setCenter(req.coordinate, zoomLevel: max(map.zoomLevel, 14), animated: true)
+        } else if let follow = followCoordinate {
+            let c = map.centerCoordinate
+            if abs(c.latitude - follow.latitude) > 0.00005
+                || abs(c.longitude - follow.longitude) > 0.00005 {
+                map.setCenter(follow, animated: false)
+            }
+        }
+
+        // نشر الحدود الظاهرة لزر حفظ المنطقة
+        let b = map.visibleCoordinateBounds
+        let zoom = map.zoomLevel
+        DispatchQueue.main.async {
+            let mgr = OfflineManager.shared
+            func differs(_ a: CLLocationCoordinate2D?, _ c: CLLocationCoordinate2D) -> Bool {
+                guard let a = a else { return true }
+                return abs(a.latitude - c.latitude) > 0.0001 || abs(a.longitude - c.longitude) > 0.0001
+            }
+            if differs(mgr.visibleSW, b.sw) || differs(mgr.visibleNE, b.ne) {
+                mgr.visibleSW = b.sw
+                mgr.visibleNE = b.ne
+            }
+            if abs(mgr.visibleZoom - zoom) > 0.05 { mgr.visibleZoom = zoom }
+        }
+    }
+
+    private func makeLine(_ spec: OverlaySpec) -> MLNRouteLine {
+        var coords = spec.coordinates
+        let line = MLNRouteLine(coordinates: &coords, count: UInt(coords.count))
+        line.specID = spec.id
+        line.strokeColor = spec.color
+        line.width = spec.width
+        line.coordCount = spec.coordinates.count
+        line.lastCoord = spec.coordinates.last
+        return line
+    }
+
+    final class Coordinator: NSObject, MLNMapViewDelegate, UIGestureRecognizerDelegate {
+        var onUserPan: () -> Void
+        var lastCenterToken: UUID? = nil
+        var lastBoundsToken: UUID? = nil
+        init(onUserPan: @escaping () -> Void) { self.onUserPan = onUserPan }
+
+        @objc func panned(_ g: UIPanGestureRecognizer) {
+            if g.state == .began { onUserPan() }
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        func mapView(_ mapView: MLNMapView, viewFor annotation: MLNAnnotation) -> MLNAnnotationView? {
+            guard let pin = annotation as? MLNMapPin else { return nil }
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: "pin") as? MLNPinView
+                ?? MLNPinView(reuseIdentifier: "pin")
+            view.setImage(MarkerImages.image(for: pin.kind))
+            return view
+        }
+        func mapView(_ mapView: MLNMapView, annotationCanShowCallout annotation: MLNAnnotation) -> Bool {
+            (annotation as? MLNMapPin)?.title != nil
+        }
+        func mapView(_ mapView: MLNMapView, strokeColorForShapeAnnotation annotation: MLNShape) -> UIColor {
+            (annotation as? MLNRouteLine)?.strokeColor ?? .orange
+        }
+        func mapView(_ mapView: MLNMapView, lineWidthForPolylineAnnotation annotation: MLNPolyline) -> CGFloat {
+            (annotation as? MLNRouteLine)?.width ?? 5
+        }
+        func mapView(_ mapView: MLNMapView, alphaForShapeAnnotation annotation: MLNShape) -> CGFloat { 1 }
+    }
+}
+
+final class MLNPinView: MLNAnnotationView {
+    private let imageView = UIImageView()
+    override init(reuseIdentifier: String?) {
+        super.init(reuseIdentifier: reuseIdentifier)
+        addSubview(imageView)
+        isUserInteractionEnabled = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func setImage(_ image: UIImage) {
+        imageView.image = image
+        bounds = CGRect(origin: .zero, size: image.size)
+        imageView.frame = bounds
+    }
+}
+
 // MARK: - الواجهة الرئيسية
 
 struct ContentView: View {
@@ -774,9 +1157,12 @@ struct ContentView: View {
             PlacesScreen()
                 .tabItem { Label("أماكني", systemImage: "mappin.and.ellipse") }
                 .tag(2)
+            OfflineMapsScreen()
+                .tabItem { Label("خرائط محفوظة", systemImage: "arrow.down.circle.fill") }
+                .tag(3)
             SettingsScreen()
                 .tabItem { Label("الإعدادات", systemImage: "gearshape.fill") }
-                .tag(3)
+                .tag(4)
         }
         .environmentObject(store)
         .environmentObject(tracker)
@@ -828,21 +1214,26 @@ struct MapScreen: View {
     @EnvironmentObject var tracker: Tracker
     @AppStorage("markerStyle") private var markerStyleRaw = MarkerStyle.arrow.rawValue
     @AppStorage("mapKind") private var mapKindRaw = MapKind.hybrid.rawValue
+    @AppStorage("mapEngine") private var mapEngineRaw = MapEngine.apple.rawValue
+    @AppStorage("appearanceMode") private var appearanceMode = "light"
+    @ObservedObject private var offline = OfflineManager.shared
     @State private var sheet: MapSheet? = nil
     @State private var showDiscardConfirm = false
 
     enum MapSheet: Identifiable {
-        case saveRoute, savePlace, markerPicker
+        case saveRoute, savePlace, markerPicker, saveRegion
         var id: Int {
             switch self {
             case .saveRoute: return 0
             case .savePlace: return 1
             case .markerPicker: return 2
+            case .saveRegion: return 3
             }
         }
     }
     var markerStyle: MarkerStyle { MarkerStyle(rawValue: markerStyleRaw) ?? .arrow }
     var mapKind: MapKind { MapKind(rawValue: mapKindRaw) ?? .hybrid }
+    var mapEngine: MapEngine { MapEngine(rawValue: mapEngineRaw) ?? .apple }
 
     var userRotation: Double {
         if let loc = tracker.location, loc.course >= 0, loc.speed > 1 { return loc.course }
@@ -909,14 +1300,28 @@ struct MapScreen: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            MapViewRepresentable(
-                mapType: mapKind.mkType,
-                overlays: overlays,
-                annotations: annotations,
-                followCoordinate: tracker.followMe ? tracker.location?.coordinate : nil,
-                centerRequest: store.centerRequest,
-                onUserPan: { if tracker.followMe { tracker.followMe = false } }
-            )
+            Group {
+                if mapEngine == .offline {
+                    OfflineMapRepresentable(
+                        darkMode: appearanceMode == "dark",
+                        overlays: overlays,
+                        annotations: annotations,
+                        followCoordinate: tracker.followMe ? tracker.location?.coordinate : nil,
+                        centerRequest: store.centerRequest,
+                        boundsRequest: store.boundsRequest,
+                        onUserPan: { if tracker.followMe { tracker.followMe = false } }
+                    )
+                } else {
+                    MapViewRepresentable(
+                        mapType: mapKind.mkType,
+                        overlays: overlays,
+                        annotations: annotations,
+                        followCoordinate: tracker.followMe ? tracker.location?.coordinate : nil,
+                        centerRequest: store.centerRequest,
+                        onUserPan: { if tracker.followMe { tracker.followMe = false } }
+                    )
+                }
+            }
             .ignoresSafeArea(edges: .top)
 
             VStack(spacing: 8) {
@@ -924,6 +1329,9 @@ struct MapScreen: View {
                 if tracker.offRoute { offRouteBanner }
                 if tracker.authStatus == .denied || tracker.authStatus == .restricted {
                     permissionBanner
+                }
+                if mapEngine == .apple && !offline.isOnline {
+                    noNetBanner
                 }
                 Spacer()
                 sideButtons
@@ -937,6 +1345,7 @@ struct MapScreen: View {
             case .saveRoute: SaveRouteSheet { sheet = nil }
             case .savePlace: SavePlaceSheet(place: nil) { sheet = nil }
             case .markerPicker: MarkerPickerSheet { sheet = nil }
+            case .saveRegion: SaveRegionSheet { sheet = nil }
             }
         }
     }
@@ -948,6 +1357,15 @@ struct MapScreen: View {
                 .padding(.horizontal, 14).padding(.vertical, 7)
                 .background(.ultraThinMaterial, in: Capsule())
             Spacer()
+            Picker("مصدر الخريطة", selection: $mapEngineRaw) {
+                ForEach(MapEngine.allCases) { engine in
+                    Text(engine.title).tag(engine.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 150)
+            .background(.ultraThinMaterial, in: Capsule())
+            if mapEngine == .apple {
             Menu {
                 ForEach(MapKind.allCases) { kind in
                     Button {
@@ -960,6 +1378,7 @@ struct MapScreen: View {
                 Image(systemName: "square.3.layers.3d")
                     .font(.title3).padding(9)
                     .background(.ultraThinMaterial, in: Circle())
+            }
             }
             AppearanceToggle()
         }
@@ -1003,6 +1422,23 @@ struct MapScreen: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
 
+    var noNetBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wifi.slash")
+            Text(offline.groups.contains(where: { $0.isComplete })
+                 ? "لا يوجد إنترنت، وخرائط أبل قد لا تظهر. عندك منطقة محفوظة تعمل بدون نت."
+                 : "لا يوجد إنترنت، وخرائط أبل قد لا تظهر. احفظ منطقة من تبويب «خرائط محفوظة» قبل دخول البر.")
+                .font(.subheadline)
+            Spacer()
+            if offline.groups.contains(where: { $0.isComplete }) {
+                Button("بدّل لبدون نت") { mapEngineRaw = MapEngine.offline.rawValue }
+                    .font(.subheadline.bold())
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
     var sideButtons: some View {
         HStack {
             Spacer()
@@ -1019,6 +1455,13 @@ struct MapScreen: View {
                     Image(systemName: markerStyle.symbol)
                         .font(.title3).padding(11)
                         .background(.ultraThinMaterial, in: Circle())
+                }
+                if mapEngine == .offline {
+                    Button { sheet = .saveRegion } label: {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.title3).padding(11)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
                 }
             }
         }
@@ -1659,6 +2102,190 @@ struct PlacesScreen: View {
     }
 }
 
+// MARK: - خرائط محفوظة (بدون نت)
+
+struct SaveRegionSheet: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject var offline = OfflineManager.shared
+    var onDone: () -> Void
+    @State private var name = ""
+    @State private var maxZoom = 14.0
+
+    var defaultName: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ar")
+        f.dateFormat = "منطقة d MMMM yyyy"
+        return f.string(from: Date())
+    }
+    var tiles: Int {
+        guard let sw = offline.visibleSW, let ne = offline.visibleNE else { return 0 }
+        return TileMath.estimate(sw: sw, ne: ne,
+                                 minZoom: max(0, Int(maxZoom) - 5), maxZoom: Int(maxZoom))
+    }
+    var estBytes: Double { TileMath.estimatedBytes(tiles: tiles) * 2 }  // نمطا النهار والليل
+    var overLimit: Bool { tiles > 3000 || estBytes > 50_000_000 }
+    var hasBounds: Bool { offline.visibleSW != nil && offline.visibleNE != nil }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("سيُحفظ ما تراه الآن على خريطة «بدون نت» بنمطي النهار والليل، لتعمل الخريطة لاحقاً في البر بدون أي اتصال. قرّب أو بعّد الخريطة أولاً لتحديد المنطقة، ثم احفظ.")
+                        .font(.subheadline).foregroundColor(.secondary)
+                    if !offline.isOnline {
+                        Label("لا يوجد إنترنت الآن. التنزيل يحتاج اتصالاً؛ حمّل المنطقة قبل دخول البر.",
+                              systemImage: "wifi.slash")
+                            .foregroundColor(.red).font(.subheadline)
+                    }
+                }
+                Section("اسم المنطقة") {
+                    TextField(defaultName, text: $name)
+                }
+                Section("مستوى التفاصيل") {
+                    Picker("أقصى تكبير", selection: $maxZoom) {
+                        Text("12 — نظرة عامة").tag(12.0)
+                        Text("13 — طرق رئيسية").tag(13.0)
+                        Text("14 — تفاصيل جيدة (موصى به)").tag(14.0)
+                        Text("15 — تفاصيل عالية").tag(15.0)
+                    }
+                    .pickerStyle(.inline)
+                    LabeledContent("البلاطات التقديرية لكل نمط", value: "\(tiles)")
+                    LabeledContent("الحجم التقديري الكلي", value: TileMath.sizeText(estBytes))
+                    if overLimit {
+                        Label("المنطقة أكبر من الحد المسموح (3000 بلاطة و50 ميغابايت لكل تنزيل). صغّر المنطقة بتقريب الخريطة أو قلّل مستوى التفاصيل.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.red).font(.subheadline)
+                    } else {
+                        Text("كل مستوى تفاصيل إضافي يضاعف الحجم تقريباً أربع مرات. للبر غالباً يكفي 14.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                Section {
+                    Button {
+                        guard let sw = offline.visibleSW, let ne = offline.visibleNE else { return }
+                        let finalName = name.trimmingCharacters(in: .whitespaces).isEmpty ? defaultName : name
+                        offline.download(name: finalName, sw: sw, ne: ne, maxZoom: maxZoom)
+                        onDone()
+                        store.selectedTab = 3
+                    } label: {
+                        Label("ابدأ حفظ المنطقة", systemImage: "arrow.down.circle.fill")
+                            .font(.headline)
+                    }
+                    .disabled(!hasBounds || overLimit || !offline.isOnline)
+                }
+            }
+            .navigationTitle("حفظ منطقة الخريطة")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("إلغاء") { onDone() } }
+            }
+        }
+        .presentationDetents([.large])
+    }
+}
+
+struct OfflineMapsScreen: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject var offline = OfflineManager.shared
+    @State private var showSave = false
+    @State private var deleteTarget: OfflineRegionGroup? = nil
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Label("حمّل منطقة رحلتك وأنت عندك نت قبل دخول البر، ثم جرّب وضع الطيران للتأكد أنها تظهر. الخريطة المحفوظة تعمل من تبويب الخريطة باختيار «بدون نت».",
+                          systemImage: "wifi.slash")
+                        .font(.subheadline)
+                    Button {
+                        UserDefaults.standard.set(MapEngine.offline.rawValue, forKey: "mapEngine")
+                        store.selectedTab = 0
+                    } label: {
+                        Label("افتح خريطة بدون نت وحدّد المنطقة", systemImage: "map")
+                    }
+                    Button { showSave = true } label: {
+                        Label("حفظ منطقة الخريطة الحالية", systemImage: "arrow.down.circle.fill")
+                            .font(.headline)
+                    }
+                    .disabled(offline.visibleSW == nil)
+                    if offline.visibleSW == nil {
+                        Text("افتح خريطة «بدون نت» أولاً وحرّكها للمنطقة المطلوبة، ثم ارجع هنا.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    if let err = offline.lastError {
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.red).font(.subheadline)
+                    }
+                }
+                Section("المناطق المحفوظة") {
+                    if offline.groups.isEmpty {
+                        Text("لا مناطق محفوظة بعد.").foregroundColor(.secondary)
+                    }
+                    ForEach(offline.groups) { group in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(group.name).font(.headline)
+                                    Text("\(group.stateTitle) • تفاصيل حتى \(Int(group.maxZoom)) • \(TileMath.sizeText(Double(group.bytes)))")
+                                        .font(.caption).foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                if group.isComplete {
+                                    Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                                }
+                            }
+                            if !group.isComplete {
+                                ProgressView(value: group.fraction)
+                                    .tint(.orange)
+                                Text("اكتمل \(group.completed) من \(group.expected) مورداً (\(Int(group.fraction * 100))٪)")
+                                    .font(.caption2).foregroundColor(.secondary)
+                            }
+                            HStack(spacing: 14) {
+                                Button("عرض على الخريطة") {
+                                    store.showBoundsOnOfflineMap(sw: group.sw, ne: group.ne)
+                                }
+                                .font(.subheadline.bold())
+                                if group.isActive {
+                                    Button("إيقاف مؤقت") { offline.suspend(group) }
+                                        .font(.subheadline)
+                                } else if !group.isComplete {
+                                    Button("استئناف") { offline.resume(group) }
+                                        .font(.subheadline)
+                                }
+                                Spacer()
+                                Button(role: .destructive) { deleteTarget = group } label: {
+                                    Image(systemName: "trash")
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+                Section("حدود وملاحظات") {
+                    Text("حد كل تنزيل 3000 بلاطة و50 ميغابايت تقريباً، لذلك احفظ مناطق صغيرة بتفاصيل 14 بدل منطقة ضخمة. القمر الصناعي يبقى من خرائط أبل ويحتاج نت، ولا يُحفظ دون اتصال.")
+                        .font(.caption).foregroundColor(.secondary)
+                    Text("بيانات خريطة بدون نت: © OpenFreeMap وOpenMapTiles ومساهمو OpenStreetMap.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            .navigationTitle("خرائط محفوظة")
+            .sheet(isPresented: $showSave) { SaveRegionSheet { showSave = false } }
+            .confirmationDialog("حذف المنطقة المحفوظة؟",
+                                isPresented: Binding(get: { deleteTarget != nil },
+                                                     set: { if !$0 { deleteTarget = nil } }),
+                                titleVisibility: .visible) {
+                Button("حذف", role: .destructive) {
+                    if let g = deleteTarget { offline.delete(g) }
+                    deleteTarget = nil
+                }
+                Button("إلغاء", role: .cancel) { deleteTarget = nil }
+            } message: {
+                Text("ستُحذف بلاطات «\(deleteTarget?.name ?? "")» من الجهاز ولن تظهر دون اتصال.")
+            }
+            .onAppear { offline.reload() }
+        }
+    }
+}
+
 // MARK: - الإعدادات
 
 struct SettingsScreen: View {
@@ -1666,6 +2293,7 @@ struct SettingsScreen: View {
     @AppStorage("appearanceMode") private var appearanceMode = "light"
     @AppStorage("markerStyle") private var markerStyleRaw = MarkerStyle.arrow.rawValue
     @AppStorage("mapKind") private var mapKindRaw = MapKind.hybrid.rawValue
+    @AppStorage("mapEngine") private var mapEngineRaw = MapEngine.apple.rawValue
     @AppStorage("alarmEnabled") private var alarmEnabled = true
     @AppStorage("alarmDistance") private var alarmDistance = 50.0
 
@@ -1704,7 +2332,12 @@ struct SettingsScreen: View {
                     }
                 }
                 Section("الخريطة والمظهر") {
-                    Picker("نوع الخريطة", selection: $mapKindRaw) {
+                    Picker("مصدر الخريطة", selection: $mapEngineRaw) {
+                        ForEach(MapEngine.allCases) { engine in
+                            Text(engine.title).tag(engine.rawValue)
+                        }
+                    }
+                    Picker("نوع خريطة أبل", selection: $mapKindRaw) {
                         ForEach(MapKind.allCases) { kind in
                             Text(kind.title).tag(kind.rawValue)
                         }
@@ -1713,12 +2346,15 @@ struct SettingsScreen: View {
                         get: { appearanceMode == "dark" },
                         set: { appearanceMode = $0 ? "dark" : "light" }))
                     Toggle("تتبع موقعي تلقائياً على الخريطة", isOn: $tracker.followMe)
-                    Text("الوضع الليلي يؤثر على واجهة التطبيق؛ صور القمر الصناعي لا تتغير.")
+                    Text("الوضع الليلي يؤثر على واجهة التطبيق وخريطة بدون نت؛ صور القمر الصناعي من أبل لا تتغير وتحتاج إنترنت.")
                         .font(.caption).foregroundColor(.secondary)
                 }
                 Section("معلومات مهمة") {
-                    Label("بلاطات الخريطة تحتاج إنترنت عند أول تحميل وتُخزّن مؤقتاً، لكن تسجيل GPS والمسار والإنذار تعمل بدون شبكة. افتح منطقة رحلتك على الخريطة قبل دخول البر.",
+                    Label("خرائط أبل تحتاج إنترنت، أما «بدون نت» فتعمل من مناطق تحفظها مسبقاً من تبويب «خرائط محفوظة» (حد كل تنزيل 3000 بلاطة و50 ميغابايت تقريباً). حمّل منطقة رحلتك قبل دخول البر وجرّب وضع الطيران. تسجيل GPS والمسار والإنذار تعمل بدون شبكة دائماً.",
                           systemImage: "wifi.slash")
+                        .font(.subheadline)
+                    Label("بيانات خريطة بدون نت: © OpenFreeMap وOpenMapTiles ومساهمو OpenStreetMap.",
+                          systemImage: "map")
                         .font(.subheadline)
                     Label("لا تستخدم الجوال أثناء القيادة؛ الإنذار صوتي لهذا الغرض، وقف في مكان آمن قبل لمس الشاشة.",
                           systemImage: "exclamationmark.triangle")
