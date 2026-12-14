@@ -48,6 +48,13 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project DuplicateContacts.xcodeproj \
+            -scheme DuplicateContacts \
+            -derivedDataPath build/DerivedData
+
       - name: Build unsigned app
         run: |
           mkdir -p build
