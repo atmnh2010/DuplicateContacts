@@ -1,1615 +1,1742 @@
 import SwiftUI
-import CoreMotion
-import Charts
-import UserNotifications
-import UIKit
-
-// MARK: - أدوات تنسيق
-
-enum Fmt {
-    static let intFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        f.locale = Locale(identifier: "ar_SA@numbers=latn")
-        f.maximumFractionDigits = 0
-        return f
-    }()
-
-    static func int(_ value: Int) -> String {
-        intFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
-    }
-
-    static func one(_ value: Double) -> String {
-        String(format: "%.1f", value)
-    }
-
-    static func signedOne(_ value: Double) -> String {
-        let sign = value > 0 ? "+" : (value < 0 ? "−" : "")
-        return sign + String(format: "%.1f", abs(value))
-    }
-
-    static func dayLabel(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ar_SA@numbers=latn")
-        f.dateFormat = "EEEE"
-        return f.string(from: date)
-    }
-
-    static func shortDay(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ar_SA@numbers=latn")
-        f.dateFormat = "d MMM"
-        return f.string(from: date)
-    }
-
-    static func fullDate(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ar_SA@numbers=latn")
-        f.dateFormat = "EEEE d MMMM yyyy"
-        return f.string(from: date)
-    }
-
-    static func time(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ar_SA@numbers=latn")
-        f.dateFormat = "h:mm a"
-        return f.string(from: date)
-    }
-}
-
-// MARK: - ألوان التطبيق
-
-enum Palette {
-    static let stepsGradient = LinearGradient(
-        colors: [Color(red: 0.10, green: 0.80, blue: 0.45),
-                 Color(red: 0.05, green: 0.65, blue: 0.85)],
-        startPoint: .topLeading, endPoint: .bottomTrailing)
-
-    static let weightGradient = LinearGradient(
-        colors: [Color(red: 0.55, green: 0.30, blue: 0.95),
-                 Color(red: 0.95, green: 0.35, blue: 0.65)],
-        startPoint: .topLeading, endPoint: .bottomTrailing)
-
-    static let caloriesGradient = LinearGradient(
-        colors: [Color(red: 1.00, green: 0.55, blue: 0.15),
-                 Color(red: 0.95, green: 0.25, blue: 0.30)],
-        startPoint: .topLeading, endPoint: .bottomTrailing)
-
-    static let distanceGradient = LinearGradient(
-        colors: [Color(red: 0.10, green: 0.60, blue: 0.95),
-                 Color(red: 0.35, green: 0.35, blue: 0.95)],
-        startPoint: .topLeading, endPoint: .bottomTrailing)
-
-    static let floorsGradient = LinearGradient(
-        colors: [Color(red: 0.95, green: 0.75, blue: 0.15),
-                 Color(red: 0.95, green: 0.50, blue: 0.10)],
-        startPoint: .topLeading, endPoint: .bottomTrailing)
-
-    static let stepsColor = Color(red: 0.10, green: 0.75, blue: 0.50)
-    static let weightColor = Color(red: 0.65, green: 0.35, blue: 0.95)
-}
+import MapKit
+import CoreLocation
+import AudioToolbox
+import UniformTypeIdentifiers
 
 // MARK: - النماذج
 
-struct WeightEntry: Codable, Identifiable, Equatable {
-    var id: UUID = UUID()
-    var valueKg: Double
-    var date: Date
-    var note: String = ""
+struct TrackPoint: Codable, Identifiable {
+    var id = UUID()
+    var lat: Double
+    var lon: Double
+    var time: Date
+    var speed: Double      // م/ث، -1 إن لم تتوفر
+    var altitude: Double
+    var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
+    var location: CLLocation { CLLocation(latitude: lat, longitude: lon) }
 }
 
-struct DaySteps: Identifiable, Equatable {
-    var id: Date { date }
-    var date: Date
-    var steps: Int
+struct SavedRoute: Codable, Identifiable {
+    var id = UUID()
+    var name: String
+    var note: String
+    var createdAt: Date
+    var points: [TrackPoint]
     var distanceMeters: Double
-    var floors: Int
-    var available: Bool
+    var durationSeconds: Double
+    var coordinates: [CLLocationCoordinate2D] { points.map { $0.coordinate } }
 }
 
-// MARK: - مخزن البيانات والإعدادات
+struct SavedPlace: Codable, Identifiable {
+    var id = UUID()
+    var name: String
+    var note: String
+    var lat: Double
+    var lon: Double
+    var icon: String
+    var colorName: String
+    var createdAt: Date
+    var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
+}
 
-final class AppStore: ObservableObject {
-    @Published var entries: [WeightEntry] = [] {
-        didSet { saveEntries() }
-    }
-    @Published var stepGoal: Int {
-        didSet { defaults.set(stepGoal, forKey: "stepGoal") }
-    }
-    @Published var heightCm: Double {
-        didSet { defaults.set(heightCm, forKey: "heightCm") }
-    }
-    @Published var targetWeightKg: Double {
-        didSet { defaults.set(targetWeightKg, forKey: "targetWeightKg") }
-    }
-    @Published var gender: String {
-        didSet { defaults.set(gender, forKey: "gender") }
-    }
-    @Published var age: Int {
-        didSet { defaults.set(age, forKey: "age") }
-    }
-    @Published var reminderEnabled: Bool {
-        didSet { defaults.set(reminderEnabled, forKey: "reminderEnabled") }
-    }
-    @Published var reminderHour: Int {
-        didSet { defaults.set(reminderHour, forKey: "reminderHour") }
-    }
-    @Published var reminderMinute: Int {
-        didSet { defaults.set(reminderMinute, forKey: "reminderMinute") }
-    }
-
-    private let defaults = UserDefaults.standard
-    private var loading = true
-
-    init() {
-        stepGoal = defaults.object(forKey: "stepGoal") as? Int ?? 8000
-        heightCm = defaults.object(forKey: "heightCm") as? Double ?? 170
-        targetWeightKg = defaults.object(forKey: "targetWeightKg") as? Double ?? 0
-        gender = defaults.string(forKey: "gender") ?? "ذكر"
-        age = defaults.object(forKey: "age") as? Int ?? 30
-        reminderEnabled = defaults.bool(forKey: "reminderEnabled")
-        reminderHour = defaults.object(forKey: "reminderHour") as? Int ?? 8
-        reminderMinute = defaults.object(forKey: "reminderMinute") as? Int ?? 0
-        if let data = defaults.data(forKey: "weightEntries"),
-           let decoded = try? JSONDecoder().decode([WeightEntry].self, from: data) {
-            entries = decoded.sorted { $0.date > $1.date }
-        }
-        loading = false
-    }
-
-    private func saveEntries() {
-        guard !loading else { return }
-        if let data = try? JSONEncoder().encode(entries) {
-            defaults.set(data, forKey: "weightEntries")
+enum MarkerStyle: String, CaseIterable, Identifiable {
+    case dot, arrow, car, star, flag
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .dot: return "نقطة"
+        case .arrow: return "سهم اتجاه"
+        case .car: return "سيارة"
+        case .star: return "نجمة"
+        case .flag: return "علم"
         }
     }
-
-    // MARK: عمليات الوزن
-
-    var sortedAscending: [WeightEntry] { entries.sorted { $0.date < $1.date } }
-    var currentWeight: Double? { entries.first?.valueKg }
-    var firstWeight: Double? { sortedAscending.first?.valueKg }
-
-    func add(_ entry: WeightEntry) {
-        entries.append(entry)
-        entries.sort { $0.date > $1.date }
-    }
-
-    func update(_ entry: WeightEntry) {
-        if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
-            entries[idx] = entry
-            entries.sort { $0.date > $1.date }
-        }
-    }
-
-    func delete(at offsets: IndexSet) {
-        entries.remove(atOffsets: offsets)
-    }
-
-    func deleteAll() { entries = [] }
-
-    /// الوزن الأقرب لتاريخ معين (قبل أو عند ذلك التاريخ إن وجد)
-    func weight(near date: Date) -> Double? {
-        let asc = sortedAscending
-        if let before = asc.last(where: { $0.date <= date }) {
-            return before.valueKg
-        }
-        return asc.first?.valueKg
-    }
-
-    var changeSinceFirst: Double? {
-        guard let cur = currentWeight, let first = firstWeight, entries.count > 1 else { return nil }
-        return cur - first
-    }
-
-    var changeSinceWeek: Double? {
-        guard let cur = currentWeight,
-              let past = weight(near: Date().addingTimeInterval(-7 * 86400)),
-              entries.count > 1 else { return nil }
-        return cur - past
-    }
-
-    var changeSinceMonth: Double? {
-        guard let cur = currentWeight,
-              let past = weight(near: Date().addingTimeInterval(-30 * 86400)),
-              entries.count > 1 else { return nil }
-        return cur - past
-    }
-
-    var weeklyAverage: Double? {
-        let cutoff = Date().addingTimeInterval(-7 * 86400)
-        let recent = entries.filter { $0.date >= cutoff }
-        guard !recent.isEmpty else { return nil }
-        return recent.map(\.valueKg).reduce(0, +) / Double(recent.count)
-    }
-
-    var bmi: Double? {
-        guard let w = currentWeight, heightCm > 0 else { return nil }
-        let m = heightCm / 100
-        return w / (m * m)
-    }
-
-    /// نسبة التقدم نحو الوزن المستهدف من أول قياس
-    var targetProgress: Double? {
-        guard targetWeightKg > 0, let cur = currentWeight, let first = firstWeight else { return nil }
-        let total = first - targetWeightKg
-        if abs(total) < 0.05 { return cur == targetWeightKg ? 1 : 0 }
-        let done = first - cur
-        return min(max(done / total, 0), 1)
-    }
-
-    var remainingToTarget: Double? {
-        guard targetWeightKg > 0, let cur = currentWeight else { return nil }
-        return cur - targetWeightKg
-    }
-
-    // MARK: التذكير اليومي
-
-    func applyReminder() {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: ["weight-reminder"])
-        guard reminderEnabled else { return }
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-            guard granted else { return }
-            let content = UNMutableNotificationContent()
-            content.title = "وقت قياس الوزن"
-            content.body = "سجّل وزن اليوم في تطبيق خطواتي وتابع تقدمك."
-            content.sound = .default
-            var comps = DateComponents()
-            comps.hour = self.reminderHour
-            comps.minute = self.reminderMinute
-            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
-            let request = UNNotificationRequest(identifier: "weight-reminder",
-                                                content: content, trigger: trigger)
-            center.add(request, withCompletionHandler: nil)
+    var symbol: String {
+        switch self {
+        case .dot: return "circle.fill"
+        case .arrow: return "location.north.fill"
+        case .car: return "car.fill"
+        case .star: return "star.fill"
+        case .flag: return "flag.fill"
         }
     }
 }
 
-// MARK: - مدير عدّاد الخطوات
-
-final class PedometerManager: ObservableObject {
-    @Published var authorization: CMAuthorizationStatus = CMPedometer.authorizationStatus()
-    @Published var isAvailable: Bool = CMPedometer.isStepCountingAvailable()
-    @Published var todaySteps: Int = 0
-    @Published var todayDistanceMeters: Double = 0
-    @Published var todayFloors: Int = 0
-    @Published var currentPaceSecPerMeter: Double? = nil
-    @Published var lastDays: [DaySteps] = []
-    @Published var previousDays: [DaySteps] = []
-    @Published var historyLoaded: Bool = false
-    @Published var errorMessage: String? = nil
-
-    private let pedometer = CMPedometer()
-    private var liveStarted = false
-
-    deinit { pedometer.stopUpdates() }
-
-    func refresh() {
-        authorization = CMPedometer.authorizationStatus()
-        isAvailable = CMPedometer.isStepCountingAvailable()
-        guard isAvailable else { return }
-        startLiveUpdates()
-        loadHistory()
-    }
-
-    func startLiveUpdates() {
-        guard isAvailable, !liveStarted else { return }
-        liveStarted = true
-        let startOfDay = Calendar.current.startOfDay(for: Date())
-        pedometer.startUpdates(from: startOfDay) { [weak self] data, error in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.authorization = CMPedometer.authorizationStatus()
-                if let error = error {
-                    let nsError = error as NSError
-                    if nsError.code == Int(CMErrorMotionActivityNotAuthorized.rawValue) {
-                        self.errorMessage = "إذن الحركة غير مفعّل. فعّله من الإعدادات ليعمل عدّ الخطوات."
-                    } else if self.todaySteps == 0 {
-                        self.errorMessage = "تعذر قراءة بيانات الخطوات حالياً."
-                    }
-                    return
-                }
-                guard let data = data else { return }
-                self.errorMessage = nil
-                self.todaySteps = data.numberOfSteps.intValue
-                self.todayDistanceMeters = data.distance?.doubleValue ?? 0
-                self.todayFloors = (data.floorsAscended?.intValue ?? 0)
-                    + (data.floorsDescended?.intValue ?? 0)
-                self.currentPaceSecPerMeter = data.currentPace?.doubleValue
-                self.syncTodayIntoHistory()
-            }
+enum MapKind: String, CaseIterable, Identifiable {
+    case standard, satellite, hybrid
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .standard: return "خريطة"
+        case .satellite: return "قمر صناعي"
+        case .hybrid: return "هجينة"
         }
     }
-
-    func stopLiveUpdates() {
-        pedometer.stopUpdates()
-        liveStarted = false
-    }
-
-    private func syncTodayIntoHistory() {
-        let today = Calendar.current.startOfDay(for: Date())
-        if let idx = lastDays.firstIndex(where: { Calendar.current.isDate($0.date, inSameDayAs: today) }) {
-            lastDays[idx].steps = todaySteps
-            lastDays[idx].distanceMeters = todayDistanceMeters
-            lastDays[idx].floors = todayFloors
-            lastDays[idx].available = true
+    var mkType: MKMapType {
+        switch self {
+        case .standard: return .standard
+        case .satellite: return .satellite
+        case .hybrid: return .hybrid
         }
     }
+}
 
-    func loadHistory() {
-        guard isAvailable else { return }
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        // آخر 7 أيام + 7 أيام قبلها للمقارنة (بيانات النظام عادة لسبعة أيام فقط)
-        var dates: [Date] = []
-        for offset in stride(from: 13, through: 0, by: -1) {
-            if let d = cal.date(byAdding: .day, value: -offset, to: today) {
-                dates.append(d)
-            }
+// MARK: - تنسيق وحسابات
+
+enum Fmt {
+    static func distance(_ m: Double) -> String {
+        if m < 1000 { return "\(Int(m.rounded())) م" }
+        return String(format: "%.2f كم", m / 1000)
+    }
+    static func duration(_ s: Double) -> String {
+        let t = Int(s.rounded())
+        let h = t / 3600, m = (t % 3600) / 60, sec = t % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, sec) }
+        return String(format: "%02d:%02d", m, sec)
+    }
+    static func speedKmh(_ ms: Double) -> String {
+        guard ms >= 0 else { return "—" }
+        return "\(Int((ms * 3.6).rounded())) كم/س"
+    }
+    static func date(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ar")
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f.string(from: d)
+    }
+    static func bearing(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
+        let lat1 = a.latitude * .pi / 180, lat2 = b.latitude * .pi / 180
+        let dLon = (b.longitude - a.longitude) * .pi / 180
+        let y = sin(dLon) * cos(lat2)
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
+        var deg = atan2(y, x) * 180 / .pi
+        if deg < 0 { deg += 360 }
+        return deg
+    }
+    static func compass(_ deg: Double) -> String {
+        let names = ["شمال", "شمال شرق", "شرق", "جنوب شرق", "جنوب", "جنوب غرب", "غرب", "شمال غرب"]
+        let i = Int((deg / 45).rounded()) % 8
+        return names[i]
+    }
+}
+
+func placeColor(_ name: String) -> Color {
+    switch name {
+    case "green": return .green
+    case "blue": return .blue
+    case "purple": return .purple
+    case "red": return .red
+    case "teal": return .teal
+    default: return .orange
+    }
+}
+func placeUIColor(_ name: String) -> UIColor {
+    switch name {
+    case "green": return .systemGreen
+    case "blue": return .systemBlue
+    case "purple": return .systemPurple
+    case "red": return .systemRed
+    case "teal": return .systemTeal
+    default: return .systemOrange
+    }
+}
+
+// MARK: - مخزن البيانات الدائم
+
+final class Store: ObservableObject {
+    @Published var routes: [SavedRoute] = []
+    @Published var places: [SavedPlace] = []
+    @Published var selectedTab: Int = 0
+    @Published var previewRoute: SavedRoute? = nil
+    @Published var centerRequest: (coordinate: CLLocationCoordinate2D, token: UUID)? = nil
+
+    private var routesURL: URL { docs.appendingPathComponent("routes.json") }
+    private var placesURL: URL { docs.appendingPathComponent("places.json") }
+    private var docs: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    init() { load() }
+
+    func load() {
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        if let data = try? Data(contentsOf: routesURL),
+           let r = try? dec.decode([SavedRoute].self, from: data) { routes = r }
+        if let data = try? Data(contentsOf: placesURL),
+           let p = try? dec.decode([SavedPlace].self, from: data) { places = p }
+    }
+    func saveRoutes() {
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        if let data = try? enc.encode(routes) { try? data.write(to: routesURL, options: .atomic) }
+    }
+    func savePlaces() {
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        if let data = try? enc.encode(places) { try? data.write(to: placesURL, options: .atomic) }
+    }
+    func addRoute(_ r: SavedRoute) { routes.insert(r, at: 0); saveRoutes() }
+    func deleteRoute(_ r: SavedRoute) {
+        routes.removeAll { $0.id == r.id }
+        if previewRoute?.id == r.id { previewRoute = nil }
+        saveRoutes()
+    }
+    func renameRoute(_ r: SavedRoute, name: String, note: String) {
+        if let i = routes.firstIndex(where: { $0.id == r.id }) {
+            routes[i].name = name; routes[i].note = note; saveRoutes()
         }
-        let group = DispatchGroup()
-        var results: [Date: DaySteps] = [:]
-        let lock = NSLock()
-        for day in dates {
-            guard let next = cal.date(byAdding: .day, value: 1, to: day) else { continue }
-            let end = min(next, Date())
-            group.enter()
-            pedometer.queryPedometerData(from: day, to: end) { data, _ in
-                let item: DaySteps
-                if let data = data {
-                    item = DaySteps(
-                        date: day,
-                        steps: data.numberOfSteps.intValue,
-                        distanceMeters: data.distance?.doubleValue ?? 0,
-                        floors: (data.floorsAscended?.intValue ?? 0)
-                            + (data.floorsDescended?.intValue ?? 0),
-                        available: true)
-                } else {
-                    item = DaySteps(date: day, steps: 0, distanceMeters: 0,
-                                    floors: 0, available: false)
-                }
-                lock.lock()
-                results[day] = item
-                lock.unlock()
-                group.leave()
-            }
-        }
-        group.notify(queue: .main) { [weak self] in
+    }
+    func addPlace(_ p: SavedPlace) { places.insert(p, at: 0); savePlaces() }
+    func deletePlace(_ p: SavedPlace) { places.removeAll { $0.id == p.id }; savePlaces() }
+    func updatePlace(_ p: SavedPlace) {
+        if let i = places.firstIndex(where: { $0.id == p.id }) { places[i] = p; savePlaces() }
+    }
+    func showOnMap(coordinate: CLLocationCoordinate2D) {
+        centerRequest = (coordinate, UUID())
+        selectedTab = 0
+    }
+}
+
+// MARK: - محرك الموقع والتسجيل والملاحة والإنذار
+
+final class Tracker: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published var authStatus: CLAuthorizationStatus = .notDetermined
+    @Published var location: CLLocation? = nil
+    @Published var heading: Double = -1
+    @Published var followMe: Bool = true {
+        didSet { UserDefaults.standard.set(followMe, forKey: "followMe") }
+    }
+    @Published var nowTick = Date()
+
+    // التسجيل
+    enum RecordState { case idle, recording, paused }
+    @Published var recordState: RecordState = .idle
+    @Published var recordPoints: [TrackPoint] = []
+    @Published var recordDistance: Double = 0
+    @Published var recordMaxSpeed: Double = 0
+    private var recordStart: Date? = nil
+    private var pauseStart: Date? = nil
+    private var pausedTotal: Double = 0
+
+    // الملاحة على مسار محفوظ
+    @Published var navRoute: SavedRoute? = nil
+    @Published var navReversed: Bool = false
+    @Published var distanceToRoute: Double? = nil
+    @Published var remainingDistance: Double = 0
+    @Published var navProgress: Double = 0
+    @Published var bearingToTarget: Double? = nil
+    @Published var offRoute: Bool = false
+    @Published var completedCoords: [CLLocationCoordinate2D] = []
+    @Published var remainingCoords: [CLLocationCoordinate2D] = []
+    @Published var alarmMutedUntil: Date? = nil
+    private var navPoints: [TrackPoint] = []
+    private var navCumulative: [Double] = []
+    private var navTotal: Double = 0
+    private var lastAlarmAt: Date? = nil
+
+    private let manager = CLLocationManager()
+    private var timer: Timer? = nil
+
+    var isNavigating: Bool { navRoute != nil }
+    var recordElapsed: Double {
+        guard let start = recordStart else { return 0 }
+        var e = nowTick.timeIntervalSince(start) - pausedTotal
+        if recordState == .paused, let p = pauseStart { e -= nowTick.timeIntervalSince(p) }
+        return max(0, e)
+    }
+    var alarmEnabled: Bool { UserDefaults.standard.bool(forKey: "alarmEnabled") }
+    var alarmDistance: Double { UserDefaults.standard.double(forKey: "alarmDistance") }
+
+    override init() {
+        super.init()
+        UserDefaults.standard.register(defaults: [
+            "alarmEnabled": true,
+            "alarmDistance": 50.0,
+            "markerStyle": MarkerStyle.arrow.rawValue,
+            "mapKind": MapKind.hybrid.rawValue,
+            "appearanceMode": "light",
+            "followMe": true
+        ])
+        followMe = UserDefaults.standard.bool(forKey: "followMe")
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.activityType = .automotiveNavigation
+        authStatus = manager.authorizationStatus
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            let ordered = dates.compactMap { results[$0] }
-            self.previousDays = Array(ordered.prefix(7))
-            self.lastDays = Array(ordered.suffix(7))
-            self.historyLoaded = true
-            if let todayItem = self.lastDays.last, todayItem.available,
-               self.todaySteps == 0 {
-                self.todaySteps = todayItem.steps
-                self.todayDistanceMeters = todayItem.distanceMeters
-                self.todayFloors = todayItem.floors
-            }
-            self.authorization = CMPedometer.authorizationStatus()
+            self.nowTick = Date()
+            self.repeatAlarmIfNeeded()
         }
     }
+    deinit { timer?.invalidate() }
 
-    // MARK: إحصائيات مشتقة
-
-    var weekTotal: Int { lastDays.map(\.steps).reduce(0, +) }
-    var weekAverage: Int {
-        let avail = lastDays.filter(\.available)
-        guard !avail.isEmpty else { return 0 }
-        return avail.map(\.steps).reduce(0, +) / avail.count
+    func requestPermission() {
+        if authStatus == .notDetermined {
+            manager.requestWhenInUseAuthorization()
+        }
     }
-    var bestDay: DaySteps? { lastDays.max(by: { $0.steps < $1.steps }) }
-    var previousWeekTotal: Int { previousDays.map(\.steps).reduce(0, +) }
-    var previousWeekAvailable: Bool { previousDays.contains(where: { $0.available && $0.steps > 0 }) }
+    func requestAlwaysIfNeeded() {
+        if authStatus == .authorizedWhenInUse {
+            manager.requestAlwaysAuthorization()
+        }
+    }
+    func startUpdates() {
+        guard authStatus == .authorizedWhenInUse || authStatus == .authorizedAlways else { return }
+        manager.startUpdatingLocation()
+        manager.startUpdatingHeading()
+    }
+    private func updateBackgroundMode() {
+        let active = recordState != .idle || isNavigating
+        manager.allowsBackgroundLocationUpdates = active
+        manager.showsBackgroundLocationIndicator = active
+        manager.pausesLocationUpdatesAutomatically = !active
+    }
 
-    func streak(goal: Int) -> Int {
-        var count = 0
-        let reversed = Array(lastDays.reversed())
-        for (index, day) in reversed.enumerated() {
-            if day.steps >= goal {
-                count += 1
-            } else if index == 0 {
-                continue // اليوم لم ينته بعد، لا نكسر السلسلة
-            } else {
+    // MARK: التسجيل
+    func startRecording() {
+        requestAlwaysIfNeeded()
+        recordPoints = []
+        recordDistance = 0
+        recordMaxSpeed = 0
+        pausedTotal = 0
+        pauseStart = nil
+        recordStart = Date()
+        recordState = .recording
+        if let loc = location { appendPoint(loc, force: true) }
+        updateBackgroundMode()
+        startUpdates()
+    }
+    func pauseRecording() {
+        guard recordState == .recording else { return }
+        pauseStart = Date()
+        recordState = .paused
+    }
+    func resumeRecording() {
+        guard recordState == .paused else { return }
+        if let p = pauseStart { pausedTotal += Date().timeIntervalSince(p) }
+        pauseStart = nil
+        recordState = .recording
+    }
+    func finishRecording(name: String, note: String) -> SavedRoute? {
+        let pts = recordPoints
+        let dist = recordDistance
+        let dur = recordElapsed
+        resetRecording()
+        guard pts.count >= 2 else { return nil }
+        return SavedRoute(name: name, note: note, createdAt: Date(),
+                          points: pts, distanceMeters: dist, durationSeconds: dur)
+    }
+    func discardRecording() { resetRecording() }
+    private func resetRecording() {
+        recordState = .idle
+        recordPoints = []
+        recordDistance = 0
+        recordMaxSpeed = 0
+        recordStart = nil
+        pauseStart = nil
+        pausedTotal = 0
+        updateBackgroundMode()
+    }
+    private func appendPoint(_ loc: CLLocation, force: Bool = false) {
+        let p = TrackPoint(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
+                           time: loc.timestamp, speed: loc.speed, altitude: loc.altitude)
+        if let last = recordPoints.last {
+            let d = loc.distance(from: last.location)
+            let dt = loc.timestamp.timeIntervalSince(last.time)
+            if !force {
+                if d < 4 && dt < 10 { return }              // حركة ضئيلة
+                if dt > 0 && d / dt > 70 { return }          // قفزة غير منطقية (>252 كم/س)
+            }
+            recordDistance += d
+        }
+        recordPoints.append(p)
+        if loc.speed > recordMaxSpeed { recordMaxSpeed = loc.speed }
+    }
+
+    // MARK: الملاحة
+    func startNavigation(route: SavedRoute, reversed: Bool) {
+        requestAlwaysIfNeeded()
+        navRoute = route
+        navReversed = reversed
+        navPoints = reversed ? Array(route.points.reversed()) : route.points
+        navCumulative = [0]
+        var total = 0.0
+        for i in 1..<navPoints.count {
+            total += navPoints[i].location.distance(from: navPoints[i - 1].location)
+            navCumulative.append(total)
+        }
+        navTotal = total
+        remainingDistance = total
+        navProgress = 0
+        offRoute = false
+        distanceToRoute = nil
+        completedCoords = []
+        remainingCoords = navPoints.map { $0.coordinate }
+        alarmMutedUntil = nil
+        lastAlarmAt = nil
+        followMe = true
+        updateBackgroundMode()
+        startUpdates()
+        if let loc = location { updateNavigation(loc) }
+    }
+    func stopNavigation() {
+        navRoute = nil
+        navPoints = []
+        navCumulative = []
+        offRoute = false
+        distanceToRoute = nil
+        completedCoords = []
+        remainingCoords = []
+        bearingToTarget = nil
+        updateBackgroundMode()
+    }
+    func muteAlarm(minutes: Double = 5) {
+        alarmMutedUntil = Date().addingTimeInterval(minutes * 60)
+    }
+
+    /// أقرب مسافة من الموقع إلى خط المسار بإسقاط محلي مستوٍ حول الموقع الحالي.
+    private func updateNavigation(_ loc: CLLocation) {
+        guard isNavigating, navPoints.count >= 2 else { return }
+        guard loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 65 else {
+            distanceToRoute = nil
+            offRoute = false
+            return
+        }
+        let R = 6371000.0
+        let lat0 = loc.coordinate.latitude * .pi / 180
+        func xy(_ c: CLLocationCoordinate2D) -> (Double, Double) {
+            let x = R * cos(lat0) * (c.longitude - loc.coordinate.longitude) * .pi / 180
+            let y = R * (c.latitude - loc.coordinate.latitude) * .pi / 180
+            return (x, y)
+        }
+        var bestDist = Double.greatestFiniteMagnitude
+        var bestSeg = 0
+        var bestT = 0.0
+        for i in 0..<(navPoints.count - 1) {
+            let a = xy(navPoints[i].coordinate)
+            let b = xy(navPoints[i + 1].coordinate)
+            let dx = b.0 - a.0, dy = b.1 - a.1
+            let len2 = dx * dx + dy * dy
+            var t = 0.0
+            if len2 > 0 { t = max(0, min(1, (-a.0 * dx - a.1 * dy) / len2)) }
+            let cx = a.0 + t * dx, cy = a.1 + t * dy
+            let d = sqrt(cx * cx + cy * cy)
+            if d < bestDist { bestDist = d; bestSeg = i; bestT = t }
+        }
+        let segLen = navCumulative[bestSeg + 1] - navCumulative[bestSeg]
+        let along = navCumulative[bestSeg] + bestT * segLen
+        distanceToRoute = bestDist
+        remainingDistance = max(0, navTotal - along)
+        navProgress = navTotal > 0 ? min(1, along / navTotal) : 0
+
+        // أقرب نقطة على الخط (استيفاء خطي) وتقسيم الخط منجز/متبقٍ
+        let a = navPoints[bestSeg].coordinate, b = navPoints[bestSeg + 1].coordinate
+        let nearest = CLLocationCoordinate2D(
+            latitude: a.latitude + bestT * (b.latitude - a.latitude),
+            longitude: a.longitude + bestT * (b.longitude - a.longitude))
+        completedCoords = Array(navPoints[0...bestSeg].map { $0.coordinate }) + [nearest]
+        remainingCoords = [nearest] + Array(navPoints[(bestSeg + 1)...].map { $0.coordinate })
+
+        // هدف التوجيه: أقرب نقطة إن كنت بعيداً، وإلا نقطة أمامك على المسار بنحو 60م
+        if bestDist > alarmDistance {
+            bearingToTarget = Fmt.bearing(from: loc.coordinate, to: nearest)
+        } else {
+            var target = navPoints.last!.coordinate
+            let want = along + 60
+            for i in 0..<navPoints.count where navCumulative[i] >= want {
+                target = navPoints[i].coordinate
                 break
             }
+            bearingToTarget = Fmt.bearing(from: loc.coordinate, to: target)
         }
-        return count
-    }
-}
 
-// MARK: - حسابات مساعدة
-
-enum HealthCalc {
-    /// سعرات المشي التقديرية: نحو 0.9 سعرة لكل كغ لكل كم
-    static func walkingCalories(distanceMeters: Double, steps: Int, weightKg: Double?) -> Int {
-        let weight = weightKg ?? 70
-        var km = distanceMeters / 1000
-        if km <= 0 { km = Double(steps) * 0.00075 }
-        return Int((km * weight * 0.9).rounded())
+        let wasOff = offRoute
+        offRoute = bestDist > alarmDistance
+        if offRoute && !wasOff { fireAlarm() }
     }
 
-    static func bmiCategory(_ bmi: Double) -> (label: String, color: Color) {
-        switch bmi {
-        case ..<18.5: return ("نحافة", .blue)
-        case ..<25: return ("طبيعي", .green)
-        case ..<30: return ("زيادة وزن", .orange)
-        default: return ("سمنة", .red)
-        }
+    private func fireAlarm() {
+        guard alarmEnabled else { return }
+        if let m = alarmMutedUntil, Date() < m { return }
+        lastAlarmAt = Date()
+        AudioServicesPlaySystemSound(1005)
+        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }
-}
-
-// MARK: - مكونات واجهة مشتركة
-
-struct Card<Content: View>: View {
-    var padding: CGFloat = 16
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        content
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color(.secondarySystemBackground))
-            )
-            .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 3)
+    private func repeatAlarmIfNeeded() {
+        guard offRoute, alarmEnabled else { return }
+        if let m = alarmMutedUntil, Date() < m { return }
+        if let last = lastAlarmAt, Date().timeIntervalSince(last) < 5 { return }
+        fireAlarm()
     }
-}
 
-struct SectionTitle: View {
-    let title: String
-    let icon: String
-    var color: Color = Palette.stepsColor
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .foregroundStyle(color)
-            Text(title)
-                .font(.headline)
-            Spacer()
+    // MARK: CLLocationManagerDelegate
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        authStatus = manager.authorizationStatus
+        if authStatus == .authorizedWhenInUse || authStatus == .authorizedAlways {
+            startUpdates()
         }
     }
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let loc = locations.last else { return }
+        guard loc.horizontalAccuracy >= 0 else { return }
+        location = loc
+        if recordState == .recording, loc.horizontalAccuracy <= 100 {
+            appendPoint(loc)
+        }
+        if isNavigating { updateNavigation(loc) }
+    }
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
+    }
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        // أخطاء مؤقتة شائعة في البر؛ نكتفي بعدم إزعاج المستخدم
+    }
 }
 
-struct StatTile: View {
-    let icon: String
-    let title: String
-    let value: String
-    let unit: String
-    let gradient: LinearGradient
+// MARK: - خريطة MapKit (MKMapView لأضمن دعم للخطوط والعلامات في iOS 16)
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(gradient)
-                    .frame(width: 40, height: 40)
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
+struct OverlaySpec {
+    var id: String
+    var coordinates: [CLLocationCoordinate2D]
+    var color: UIColor
+    var width: CGFloat
+    var dashed: Bool = false
+}
+
+enum AnnotationKind: Equatable {
+    case user(style: MarkerStyle, rotation: Double)
+    case start, end
+    case place(icon: String, colorName: String)
+    case waypoint
+}
+struct AnnotationSpec {
+    var id: String
+    var coordinate: CLLocationCoordinate2D
+    var kind: AnnotationKind
+    var title: String? = nil
+}
+
+final class RoutePolyline: MKPolyline {
+    var specID = ""
+    var strokeColor: UIColor = .orange
+    var lineWidth: CGFloat = 5
+    var dashed = false
+}
+final class MapAnnotation: NSObject, MKAnnotation {
+    var specID = ""
+    @objc dynamic var coordinate: CLLocationCoordinate2D
+    var kind: AnnotationKind = .waypoint
+    var title: String?
+    init(coordinate: CLLocationCoordinate2D) { self.coordinate = coordinate }
+}
+
+enum MarkerImages {
+    static func circle(symbol: String, bg: UIColor, fg: UIColor = .white, size: CGFloat = 40) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        return renderer.image { ctx in
+            let rect = CGRect(x: 2, y: 2, width: size - 4, height: size - 4)
+            ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 3,
+                                    color: UIColor.black.withAlphaComponent(0.35).cgColor)
+            bg.setFill()
+            ctx.cgContext.fillEllipse(in: rect)
+            UIColor.white.setStroke()
+            ctx.cgContext.setLineWidth(2.5)
+            ctx.cgContext.strokeEllipse(in: rect)
+            let cfg = UIImage.SymbolConfiguration(pointSize: size * 0.48, weight: .bold)
+            if let img = UIImage(systemName: symbol, withConfiguration: cfg)?
+                .withTintColor(fg, renderingMode: .alwaysOriginal) {
+                let s = img.size
+                img.draw(in: CGRect(x: (size - s.width) / 2, y: (size - s.height) / 2,
+                                    width: s.width, height: s.height))
             }
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(value)
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                Text(unit)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemBackground))
-        )
-        .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 3)
     }
-}
-
-struct EmptyState: View {
-    let icon: String
-    let title: String
-    let message: String
-    var gradient: LinearGradient = Palette.stepsGradient
-
-    var body: some View {
-        VStack(spacing: 12) {
-            ZStack {
-                Circle().fill(gradient.opacity(0.18)).frame(width: 84, height: 84)
-                Image(systemName: icon)
-                    .font(.system(size: 36, weight: .medium))
-                    .foregroundStyle(gradient)
-            }
-            Text(title).font(.headline)
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+    static func dot(size: CGFloat = 26) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        return renderer.image { ctx in
+            UIColor.systemBlue.withAlphaComponent(0.25).setFill()
+            ctx.cgContext.fillEllipse(in: CGRect(x: 0, y: 0, width: size, height: size))
+            let r = CGRect(x: size * 0.28, y: size * 0.28, width: size * 0.44, height: size * 0.44)
+            UIColor.systemBlue.setFill()
+            ctx.cgContext.fillEllipse(in: r)
+            UIColor.white.setStroke()
+            ctx.cgContext.setLineWidth(2.5)
+            ctx.cgContext.strokeEllipse(in: r)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
     }
-}
-
-struct RightsFooter: View {
-    var body: some View {
-        Text("الحقوق محفوظة أبوتركي")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.top, 8)
+    static func arrow(size: CGFloat = 44) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        return renderer.image { ctx in
+            let c = ctx.cgContext
+            c.setShadow(offset: CGSize(width: 0, height: 1), blur: 3,
+                        color: UIColor.black.withAlphaComponent(0.4).cgColor)
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: size / 2, y: 3))
+            path.addLine(to: CGPoint(x: size * 0.82, y: size * 0.92))
+            path.addLine(to: CGPoint(x: size / 2, y: size * 0.72))
+            path.addLine(to: CGPoint(x: size * 0.18, y: size * 0.92))
+            path.close()
+            UIColor.systemOrange.setFill()
+            path.fill()
+            UIColor.white.setStroke()
+            path.lineWidth = 2.5
+            path.stroke()
+        }
     }
-}
-
-struct AppHeader: View {
-    let title: String
-    let subtitle: String
-    @Binding var appearanceMode: String
-
-    var body: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                Text(subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+    static func image(for kind: AnnotationKind) -> UIImage {
+        switch kind {
+        case .user(let style, _):
+            switch style {
+            case .dot: return dot()
+            case .arrow: return arrow()
+            case .car: return circle(symbol: "car.fill", bg: .systemOrange, size: 44)
+            case .star: return circle(symbol: "star.fill", bg: .systemPurple, size: 42)
+            case .flag: return circle(symbol: "flag.fill", bg: .systemRed, size: 42)
             }
-            Spacer()
-            Button {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    appearanceMode = appearanceMode == "dark" ? "light" : "dark"
+        case .start: return circle(symbol: "play.fill", bg: .systemGreen, size: 36)
+        case .end: return circle(symbol: "flag.checkered", bg: .systemRed, size: 36)
+        case .place(let icon, let colorName):
+            return circle(symbol: icon, bg: placeUIColor(colorName), size: 38)
+        case .waypoint: return dot(size: 18)
+        }
+    }
+}
+
+struct MapViewRepresentable: UIViewRepresentable {
+    var mapType: MKMapType
+    var overlays: [OverlaySpec]
+    var annotations: [AnnotationSpec]
+    var followCoordinate: CLLocationCoordinate2D?
+    var centerRequest: (coordinate: CLLocationCoordinate2D, token: UUID)?
+    var onUserPan: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onUserPan: onUserPan) }
+
+    func makeUIView(context: Context) -> MKMapView {
+        let map = MKMapView()
+        map.delegate = context.coordinator
+        map.showsCompass = true
+        map.showsScale = true
+        map.showsUserLocation = false
+        map.mapType = mapType
+        map.setRegion(MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: 24.7136, longitude: 46.6753),
+            span: MKCoordinateSpan(latitudeDelta: 0.4, longitudeDelta: 0.4)), animated: false)
+        let pan = UIPanGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.panned(_:)))
+        pan.delegate = context.coordinator
+        map.addGestureRecognizer(pan)
+        return map
+    }
+
+    func updateUIView(_ map: MKMapView, context: Context) {
+        context.coordinator.onUserPan = onUserPan
+        if map.mapType != mapType { map.mapType = mapType }
+
+        // الخطوط: مزامنة بالمعرّف
+        let wantedOverlays = Dictionary(uniqueKeysWithValues: overlays.map { ($0.id, $0) })
+        for overlay in map.overlays {
+            guard let line = overlay as? RoutePolyline else { continue }
+            if let spec = wantedOverlays[line.specID] {
+                let lastSame: Bool = {
+                    guard line.pointCount > 0, let last = spec.coordinates.last else { return false }
+                    let p = line.points()[line.pointCount - 1].coordinate
+                    return abs(p.latitude - last.latitude) < 0.0000001
+                        && abs(p.longitude - last.longitude) < 0.0000001
+                }()
+                if line.pointCount != spec.coordinates.count || !lastSame {
+                    map.removeOverlay(line)
+                    map.addOverlay(makeLine(spec))
                 }
-            } label: {
-                Image(systemName: appearanceMode == "dark" ? "sun.max.fill" : "moon.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(appearanceMode == "dark" ? .orange : Palette.weightColor)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(Color(.secondarySystemBackground)))
-                    .shadow(color: Color.black.opacity(0.06), radius: 6, x: 0, y: 2)
+            } else {
+                map.removeOverlay(line)
             }
-            .accessibilityLabel(appearanceMode == "dark" ? "الوضع النهاري" : "الوضع الليلي")
+        }
+        let existingIDs = Set(map.overlays.compactMap { ($0 as? RoutePolyline)?.specID })
+        for spec in overlays where !existingIDs.contains(spec.id) && spec.coordinates.count >= 2 {
+            map.addOverlay(makeLine(spec))
+        }
+
+        // العلامات: مزامنة بالمعرّف
+        let wanted = Dictionary(uniqueKeysWithValues: annotations.map { ($0.id, $0) })
+        var existing: [String: MapAnnotation] = [:]
+        for ann in map.annotations {
+            guard let a = ann as? MapAnnotation else { continue }
+            if wanted[a.specID] == nil { map.removeAnnotation(a) } else { existing[a.specID] = a }
+        }
+        for spec in annotations {
+            if let a = existing[spec.id] {
+                a.coordinate = spec.coordinate
+                a.title = spec.title
+                if a.kind != spec.kind {
+                    a.kind = spec.kind
+                    if let view = map.view(for: a) {
+                        view.image = MarkerImages.image(for: spec.kind)
+                    }
+                }
+                if case .user(_, let rotation) = spec.kind, let view = map.view(for: a) {
+                    view.transform = CGAffineTransform(rotationAngle: CGFloat(rotation * .pi / 180))
+                }
+            } else {
+                let a = MapAnnotation(coordinate: spec.coordinate)
+                a.specID = spec.id
+                a.kind = spec.kind
+                a.title = spec.title
+                map.addAnnotation(a)
+            }
+        }
+
+        // طلب تمركز صريح
+        if let req = centerRequest, context.coordinator.lastCenterToken != req.token {
+            context.coordinator.lastCenterToken = req.token
+            map.setRegion(MKCoordinateRegion(center: req.coordinate,
+                                             span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)),
+                          animated: true)
+        } else if let follow = followCoordinate {
+            let c = map.centerCoordinate
+            let dLat = abs(c.latitude - follow.latitude)
+            let dLon = abs(c.longitude - follow.longitude)
+            if dLat > 0.00005 || dLon > 0.00005 {
+                map.setCenter(follow, animated: false)
+            }
+        }
+    }
+
+    private func makeLine(_ spec: OverlaySpec) -> RoutePolyline {
+        var coords = spec.coordinates
+        let line = RoutePolyline(coordinates: &coords, count: coords.count)
+        line.specID = spec.id
+        line.strokeColor = spec.color
+        line.lineWidth = spec.width
+        line.dashed = spec.dashed
+        return line
+    }
+
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
+        var onUserPan: () -> Void
+        var lastCenterToken: UUID? = nil
+        init(onUserPan: @escaping () -> Void) { self.onUserPan = onUserPan }
+
+        @objc func panned(_ g: UIPanGestureRecognizer) {
+            if g.state == .began { onUserPan() }
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            guard let line = overlay as? RoutePolyline else { return MKOverlayRenderer(overlay: overlay) }
+            let r = MKPolylineRenderer(polyline: line)
+            r.strokeColor = line.strokeColor
+            r.lineWidth = line.lineWidth
+            r.lineCap = .round
+            r.lineJoin = .round
+            if line.dashed { r.lineDashPattern = [2, 10] }
+            return r
+        }
+        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            guard let a = annotation as? MapAnnotation else { return nil }
+            let reuse = "ann"
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuse)
+                ?? MKAnnotationView(annotation: a, reuseIdentifier: reuse)
+            view.annotation = a
+            view.image = MarkerImages.image(for: a.kind)
+            view.canShowCallout = a.title != nil
+            if case .user(_, _) = a.kind {
+                view.displayPriority = .required
+                view.zPriority = .max
+            } else {
+                view.displayPriority = .defaultHigh
+                view.zPriority = .defaultUnselected
+            }
+            return view
         }
     }
 }
 
-// MARK: - الجذر والتبويبات
+// MARK: - الواجهة الرئيسية
 
 struct ContentView: View {
-    @StateObject private var store = AppStore()
-    @StateObject private var pedometer = PedometerManager()
-    @AppStorage("appearanceMode") private var appearanceMode: String = "light"
-    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var store = Store()
+    @StateObject private var tracker = Tracker()
+    @AppStorage("appearanceMode") private var appearanceMode = "light"
 
     var body: some View {
-        TabView {
-            TodayView(appearanceMode: $appearanceMode)
-                .tabItem { Label("اليوم", systemImage: "figure.walk") }
-            WeightView(appearanceMode: $appearanceMode)
-                .tabItem { Label("الوزن", systemImage: "scalemass.fill") }
-            StatsView(appearanceMode: $appearanceMode)
-                .tabItem { Label("الإحصائيات", systemImage: "chart.bar.fill") }
-            SettingsView(appearanceMode: $appearanceMode)
+        TabView(selection: $store.selectedTab) {
+            MapScreen()
+                .tabItem { Label("الخريطة", systemImage: "map.fill") }
+                .tag(0)
+            RoutesScreen()
+                .tabItem { Label("مساراتي", systemImage: "point.topleft.down.curvedto.point.bottomright.up") }
+                .tag(1)
+            PlacesScreen()
+                .tabItem { Label("أماكني", systemImage: "mappin.and.ellipse") }
+                .tag(2)
+            SettingsScreen()
                 .tabItem { Label("الإعدادات", systemImage: "gearshape.fill") }
+                .tag(3)
         }
         .environmentObject(store)
-        .environmentObject(pedometer)
-        .tint(Palette.stepsColor)
+        .environmentObject(tracker)
         .preferredColorScheme(appearanceMode == "dark" ? .dark : .light)
-        .onAppear { pedometer.refresh() }
-        .onChange(of: scenePhase) { phase in
-            if phase == .active {
-                pedometer.refresh()
-            }
+        .tint(.orange)
+        .onAppear {
+            tracker.requestPermission()
+            tracker.startUpdates()
         }
     }
 }
 
-// MARK: - شاشة اليوم
-
-struct TodayView: View {
-    @EnvironmentObject var store: AppStore
-    @EnvironmentObject var pedometer: PedometerManager
-    @Binding var appearanceMode: String
-    @State private var showingAddWeight = false
-
-    private var progress: Double {
-        guard store.stepGoal > 0 else { return 0 }
-        return min(Double(pedometer.todaySteps) / Double(store.stepGoal), 1)
-    }
-
-    private var motivation: String {
-        let pct = store.stepGoal > 0
-            ? Double(pedometer.todaySteps) / Double(store.stepGoal) : 0
-        switch pct {
-        case 0: return "ابدأ يومك بخطوات بسيطة، كل خطوة تحسب."
-        case ..<0.3: return "بداية طيبة، واصل المشي."
-        case ..<0.6: return "أنت في منتصف الطريق، استمر."
-        case ..<0.9: return "قربت من هدفك، دفعة أخيرة."
-        case ..<1: return "خطوات قليلة وتكمل هدف اليوم."
-        default: return "أحسنت، حققت هدف اليوم كاملاً."
-        }
-    }
-
-    private var calories: Int {
-        HealthCalc.walkingCalories(distanceMeters: pedometer.todayDistanceMeters,
-                                   steps: pedometer.todaySteps,
-                                   weightKg: store.currentWeight)
-    }
-
+struct AppearanceToggle: View {
+    @AppStorage("appearanceMode") private var appearanceMode = "light"
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                AppHeader(title: "خطواتي",
-                          subtitle: Fmt.fullDate(Date()),
-                          appearanceMode: $appearanceMode)
-
-                if !pedometer.isAvailable {
-                    Card {
-                        EmptyState(icon: "figure.walk.motion",
-                                   title: "عدّ الخطوات غير متاح",
-                                   message: "هذا الجهاز لا يدعم عدّ الخطوات بحساس الحركة.")
-                    }
-                } else if pedometer.authorization == .denied
-                            || pedometer.authorization == .restricted {
-                    Card {
-                        VStack(spacing: 12) {
-                            EmptyState(icon: "lock.shield",
-                                       title: "إذن الحركة مطلوب",
-                                       message: "فعّل إذن «الحركة واللياقة» للتطبيق من الإعدادات ليحسب خطواتك.")
-                            Button {
-                                if let url = URL(string: UIApplication.openSettingsURLString) {
-                                    UIApplication.shared.open(url)
-                                }
-                            } label: {
-                                Text("فتح الإعدادات")
-                                    .font(.headline)
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(RoundedRectangle(cornerRadius: 14).fill(Palette.stepsGradient))
-                            }
-                        }
-                    }
-                }
-
-                // حلقة الهدف
-                Card {
-                    VStack(spacing: 14) {
-                        ZStack {
-                            Circle()
-                                .stroke(Color(.systemGray5), lineWidth: 20)
-                            Circle()
-                                .trim(from: 0, to: progress)
-                                .stroke(Palette.stepsGradient,
-                                        style: StrokeStyle(lineWidth: 20, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                                .animation(.easeOut(duration: 0.6), value: progress)
-                            VStack(spacing: 2) {
-                                Image(systemName: "figure.walk")
-                                    .font(.system(size: 26, weight: .semibold))
-                                    .foregroundStyle(Palette.stepsColor)
-                                Text(Fmt.int(pedometer.todaySteps))
-                                    .font(.system(size: 44, weight: .bold, design: .rounded))
-                                Text("من \(Fmt.int(store.stepGoal)) خطوة")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                Text("\(Int((progress * 100).rounded()))٪")
-                                    .font(.headline)
-                                    .foregroundStyle(Palette.stepsColor)
-                            }
-                        }
-                        .frame(width: 230, height: 230)
-                        .padding(.top, 6)
-
-                        Text(motivation)
-                            .font(.subheadline.weight(.medium))
-                            .multilineTextAlignment(.center)
-
-                        if let pace = pedometer.currentPaceSecPerMeter, pace > 0 {
-                            let kmh = 3.6 / pace
-                            Label("سرعتك الحالية \(Fmt.one(kmh)) كم/ساعة",
-                                  systemImage: "speedometer")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-
-                // بطاقات الملخص
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                    StatTile(icon: "point.topleft.down.curvedto.point.bottomright.up",
-                             title: "المسافة",
-                             value: Fmt.one(pedometer.todayDistanceMeters / 1000),
-                             unit: "كم",
-                             gradient: Palette.distanceGradient)
-                    StatTile(icon: "flame.fill",
-                             title: "سعرات تقديرية",
-                             value: Fmt.int(calories),
-                             unit: "سعرة",
-                             gradient: Palette.caloriesGradient)
-                    StatTile(icon: "stairs",
-                             title: "الطوابق",
-                             value: Fmt.int(pedometer.todayFloors),
-                             unit: "طابق",
-                             gradient: Palette.floorsGradient)
-                    StatTile(icon: "target",
-                             title: "المتبقي للهدف",
-                             value: Fmt.int(max(store.stepGoal - pedometer.todaySteps, 0)),
-                             unit: "خطوة",
-                             gradient: Palette.stepsGradient)
-                }
-
-                // بطاقة الوزن
-                Card {
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionTitle(title: "وزني", icon: "scalemass.fill",
-                                     color: Palette.weightColor)
-                        if let current = store.currentWeight {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(Fmt.one(current))
-                                    .font(.system(size: 36, weight: .bold, design: .rounded))
-                                    .foregroundStyle(Palette.weightGradient)
-                                Text("كغ").foregroundStyle(.secondary)
-                                Spacer()
-                                if let change = store.changeSinceWeek {
-                                    changeBadge(change, label: "عن قبل أسبوع")
-                                }
-                            }
-                            if let bmi = store.bmi {
-                                let cat = HealthCalc.bmiCategory(bmi)
-                                HStack(spacing: 6) {
-                                    Text("مؤشر كتلة الجسم \(Fmt.one(bmi))")
-                                        .font(.subheadline)
-                                    Text(cat.label)
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 8).padding(.vertical, 3)
-                                        .background(Capsule().fill(cat.color))
-                                }
-                            }
-                            if let remaining = store.remainingToTarget,
-                               let prog = store.targetProgress {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    ProgressView(value: prog)
-                                        .tint(Palette.weightColor)
-                                    Text(remaining > 0
-                                         ? "بقي \(Fmt.one(remaining)) كغ عن هدفك \(Fmt.one(store.targetWeightKg)) كغ"
-                                         : "وصلت إلى وزنك المستهدف، أحسنت")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        } else {
-                            Text("لم تسجل وزنك بعد. أضف أول قياس لتبدأ المتابعة.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        Button {
-                            showingAddWeight = true
-                        } label: {
-                            Label("إضافة قياس وزن", systemImage: "plus.circle.fill")
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(RoundedRectangle(cornerRadius: 14).fill(Palette.weightGradient))
-                        }
-                    }
-                }
-
-                // رسم الأسبوع المصغر
-                Card {
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionTitle(title: "خطوات الأسبوع", icon: "chart.bar.fill")
-                        if pedometer.lastDays.isEmpty {
-                            Text("جارٍ تحميل بيانات الأسبوع…")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            WeekStepsChart(days: pedometer.lastDays, goal: store.stepGoal)
-                                .frame(height: 170)
-                            HStack {
-                                Label("المجموع \(Fmt.int(pedometer.weekTotal))",
-                                      systemImage: "sum")
-                                Spacer()
-                                Label("المتوسط \(Fmt.int(pedometer.weekAverage))",
-                                      systemImage: "chart.line.uptrend.xyaxis")
-                            }
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                RightsFooter()
-            }
-            .padding(16)
-        }
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .sheet(isPresented: $showingAddWeight) {
-            WeightEntryEditor(entry: nil)
-                .environmentObject(store)
-        }
-    }
-
-    @ViewBuilder
-    func changeBadge(_ change: Double, label: String) -> some View {
-        let down = change < 0
-        VStack(alignment: .trailing, spacing: 2) {
-            HStack(spacing: 3) {
-                Image(systemName: down ? "arrow.down.right" : "arrow.up.right")
-                Text("\(Fmt.signedOne(change)) كغ")
-            }
-            .font(.subheadline.weight(.bold))
-            .foregroundStyle(down ? .green : .orange)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
-// MARK: - رسم خطوات الأسبوع
-
-struct WeekStepsChart: View {
-    let days: [DaySteps]
-    let goal: Int
-
-    var body: some View {
-        Chart {
-            ForEach(days) { day in
-                BarMark(
-                    x: .value("اليوم", Fmt.dayLabel(day.date)),
-                    y: .value("الخطوات", day.steps)
-                )
-                .foregroundStyle(day.steps >= goal
-                                 ? AnyShapeStyle(Palette.stepsGradient)
-                                 : AnyShapeStyle(Palette.distanceGradient.opacity(0.75)))
-                .cornerRadius(6)
-            }
-            if goal > 0 {
-                RuleMark(y: .value("الهدف", goal))
-                    .foregroundStyle(Color.orange.opacity(0.8))
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-                    .annotation(position: .top, alignment: .leading) {
-                        Text("الهدف")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                    }
-            }
-        }
-        .chartYAxis {
-            AxisMarks(position: .leading) { value in
-                AxisGridLine()
-                AxisValueLabel {
-                    if let v = value.as(Int.self) {
-                        Text(Fmt.int(v)).font(.caption2)
-                    }
-                }
-            }
-        }
-        .chartXAxis {
-            AxisMarks { _ in
-                AxisValueLabel().font(.caption2)
-            }
-        }
-    }
-}
-
-// MARK: - شاشة الوزن
-
-enum WeightRange: String, CaseIterable, Identifiable {
-    case month = "30 يوماً"
-    case quarter = "90 يوماً"
-    case all = "الكل"
-    var id: String { rawValue }
-    var days: Double? {
-        switch self {
-        case .month: return 30
-        case .quarter: return 90
-        case .all: return nil
-        }
-    }
-}
-
-struct WeightView: View {
-    @EnvironmentObject var store: AppStore
-    @Binding var appearanceMode: String
-    @State private var showingAdd = false
-    @State private var editingEntry: WeightEntry? = nil
-    @State private var range: WeightRange = .month
-
-    private var rangedEntries: [WeightEntry] {
-        let asc = store.sortedAscending
-        guard let days = range.days else { return asc }
-        let cutoff = Date().addingTimeInterval(-days * 86400)
-        let filtered = asc.filter { $0.date >= cutoff }
-        return filtered.isEmpty ? asc : filtered
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    AppHeader(title: "متابعة الوزن",
-                              subtitle: "قياساتك وتقدمك نحو هدفك",
-                              appearanceMode: $appearanceMode)
-
-                    if store.entries.isEmpty {
-                        Card {
-                            VStack(spacing: 14) {
-                                EmptyState(icon: "scalemass",
-                                           title: "لا توجد قياسات بعد",
-                                           message: "أضف أول قياس لوزنك لتبدأ رسم منحنى تقدمك وحساب مؤشر كتلة الجسم.",
-                                           gradient: Palette.weightGradient)
-                                addButton
-                            }
-                        }
-                    } else {
-                        summaryCard
-                        chartCard
-                        historyCard
-                    }
-
-                    RightsFooter()
-                }
-                .padding(16)
-            }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationBarHidden(true)
-            .sheet(isPresented: $showingAdd) {
-                WeightEntryEditor(entry: nil).environmentObject(store)
-            }
-            .sheet(item: $editingEntry) { entry in
-                WeightEntryEditor(entry: entry).environmentObject(store)
-            }
-        }
-    }
-
-    private var addButton: some View {
         Button {
-            showingAdd = true
+            appearanceMode = appearanceMode == "dark" ? "light" : "dark"
         } label: {
-            Label("إضافة قياس وزن", systemImage: "plus.circle.fill")
+            Image(systemName: appearanceMode == "dark" ? "sun.max.fill" : "moon.fill")
+                .font(.title3)
+                .padding(9)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+    }
+}
+
+struct StatBox: View {
+    var title: String
+    var value: String
+    var symbol: String
+    var body: some View {
+        VStack(spacing: 2) {
+            Label(title, systemImage: symbol)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            Text(value)
                 .font(.headline)
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Palette.weightGradient))
-        }
-    }
-
-    private var summaryCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(Fmt.one(store.currentWeight ?? 0))
-                        .font(.system(size: 44, weight: .bold, design: .rounded))
-                        .foregroundStyle(Palette.weightGradient)
-                    Text("كغ").foregroundStyle(.secondary)
-                    Spacer()
-                    if let bmi = store.bmi {
-                        let cat = HealthCalc.bmiCategory(bmi)
-                        VStack(alignment: .trailing, spacing: 3) {
-                            Text("BMI \(Fmt.one(bmi))")
-                                .font(.headline)
-                            Text(cat.label)
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(Capsule().fill(cat.color))
-                        }
-                    }
-                }
-
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()),
-                                    GridItem(.flexible())], spacing: 10) {
-                    miniStat(title: "عن البداية", change: store.changeSinceFirst)
-                    miniStat(title: "عن أسبوع", change: store.changeSinceWeek)
-                    miniStat(title: "عن شهر", change: store.changeSinceMonth)
-                }
-
-                if let avg = store.weeklyAverage {
-                    Label("متوسط آخر 7 أيام: \(Fmt.one(avg)) كغ",
-                          systemImage: "chart.line.uptrend.xyaxis")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-
-                if let remaining = store.remainingToTarget,
-                   let prog = store.targetProgress {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("الهدف \(Fmt.one(store.targetWeightKg)) كغ")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Text("\(Int((prog * 100).rounded()))٪")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(Palette.weightColor)
-                        }
-                        ProgressView(value: prog).tint(Palette.weightColor)
-                        Text(remaining > 0
-                             ? "المتبقي \(Fmt.one(remaining)) كغ"
-                             : "وصلت إلى الهدف، أحسنت")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                addButton
-            }
-        }
-    }
-
-    @ViewBuilder
-    func miniStat(title: String, change: Double?) -> some View {
-        VStack(spacing: 3) {
-            if let change = change {
-                Text(Fmt.signedOne(change))
-                    .font(.headline)
-                    .foregroundStyle(change < 0 ? .green : (change > 0 ? .orange : .secondary))
-            } else {
-                Text("—").font(.headline).foregroundStyle(.secondary)
-            }
-            Text(title).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(.tertiarySystemBackground)))
-    }
-
-    private var chartCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 12) {
-                SectionTitle(title: "تطور الوزن", icon: "chart.xyaxis.line",
-                             color: Palette.weightColor)
-                Picker("النطاق", selection: $range) {
-                    ForEach(WeightRange.allCases) { r in
-                        Text(r.rawValue).tag(r)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                if rangedEntries.count < 2 {
-                    Text("أضف قياساً آخر ليظهر منحنى تطور وزنك.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 20)
-                } else {
-                    WeightChart(entries: rangedEntries,
-                                target: store.targetWeightKg)
-                        .frame(height: 220)
-                }
-            }
-        }
-    }
-
-    private var historyCard: some View {
-        Card(padding: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                SectionTitle(title: "سجل القياسات", icon: "list.bullet",
-                             color: Palette.weightColor)
-                    .padding(16)
-                List {
-                    ForEach(store.entries) { entry in
-                        Button {
-                            editingEntry = entry
-                        } label: {
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    Circle().fill(Palette.weightGradient.opacity(0.18))
-                                        .frame(width: 42, height: 42)
-                                    Image(systemName: "scalemass.fill")
-                                        .foregroundStyle(Palette.weightColor)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(Fmt.one(entry.valueKg)) كغ")
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                    Text("\(Fmt.shortDay(entry.date)) • \(Fmt.time(entry.date))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    if !entry.note.isEmpty {
-                                        Text(entry.note)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer()
-                                if let delta = deltaFromPrevious(entry) {
-                                    Text(Fmt.signedOne(delta))
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(delta < 0 ? .green : .orange)
-                                }
-                                Image(systemName: "chevron.left")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .listRowBackground(Color.clear)
-                    }
-                    .onDelete { offsets in
-                        store.delete(at: offsets)
-                    }
-                }
-                .listStyle(.plain)
-                .scrollDisabled(true)
-                .frame(height: CGFloat(store.entries.count) * 68 + 8)
-                Text("اسحب أي قياس لحذفه، واضغطه لتعديله.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 14)
-            }
-        }
-    }
-
-    private func deltaFromPrevious(_ entry: WeightEntry) -> Double? {
-        let asc = store.sortedAscending
-        guard let idx = asc.firstIndex(where: { $0.id == entry.id }), idx > 0 else {
-            return nil
-        }
-        return entry.valueKg - asc[idx - 1].valueKg
     }
 }
 
-// MARK: - رسم الوزن
+// MARK: - شاشة الخريطة
 
-struct WeightChart: View {
-    let entries: [WeightEntry]
-    let target: Double
+struct MapScreen: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var tracker: Tracker
+    @AppStorage("markerStyle") private var markerStyleRaw = MarkerStyle.arrow.rawValue
+    @AppStorage("mapKind") private var mapKindRaw = MapKind.hybrid.rawValue
+    @State private var sheet: MapSheet? = nil
+    @State private var showDiscardConfirm = false
 
-    private var yDomain: ClosedRange<Double> {
-        var values = entries.map(\.valueKg)
-        if target > 0 { values.append(target) }
-        let lo = (values.min() ?? 0) - 1
-        let hi = (values.max() ?? 100) + 1
-        return lo...max(hi, lo + 2)
+    enum MapSheet: Identifiable {
+        case saveRoute, savePlace, markerPicker
+        var id: Int {
+            switch self {
+            case .saveRoute: return 0
+            case .savePlace: return 1
+            case .markerPicker: return 2
+            }
+        }
+    }
+    var markerStyle: MarkerStyle { MarkerStyle(rawValue: markerStyleRaw) ?? .arrow }
+    var mapKind: MapKind { MapKind(rawValue: mapKindRaw) ?? .hybrid }
+
+    var userRotation: Double {
+        if let loc = tracker.location, loc.course >= 0, loc.speed > 1 { return loc.course }
+        if tracker.heading >= 0 { return tracker.heading }
+        return 0
+    }
+
+    var overlays: [OverlaySpec] {
+        var list: [OverlaySpec] = []
+        if let preview = store.previewRoute, !tracker.isNavigating {
+            list.append(OverlaySpec(id: "preview", coordinates: preview.coordinates,
+                                    color: .systemPurple, width: 5))
+        }
+        if tracker.isNavigating {
+            if tracker.completedCoords.count >= 2 {
+                list.append(OverlaySpec(id: "nav-done", coordinates: tracker.completedCoords,
+                                        color: UIColor.systemGray.withAlphaComponent(0.8), width: 6))
+            }
+            if tracker.remainingCoords.count >= 2 {
+                list.append(OverlaySpec(id: "nav-left", coordinates: tracker.remainingCoords,
+                                        color: .systemGreen, width: 7))
+            }
+        }
+        if tracker.recordPoints.count >= 2 {
+            list.append(OverlaySpec(id: "recording",
+                                    coordinates: tracker.recordPoints.map { $0.coordinate },
+                                    color: .systemOrange, width: 6))
+        }
+        return list
+    }
+
+    var annotations: [AnnotationSpec] {
+        var list: [AnnotationSpec] = []
+        for place in store.places {
+            list.append(AnnotationSpec(id: "place-\(place.id.uuidString)",
+                                       coordinate: place.coordinate,
+                                       kind: .place(icon: place.icon, colorName: place.colorName),
+                                       title: place.name))
+        }
+        func endpoints(_ pts: [TrackPoint], prefix: String) {
+            guard let first = pts.first, let last = pts.last, pts.count >= 2 else { return }
+            list.append(AnnotationSpec(id: "\(prefix)-start", coordinate: first.coordinate,
+                                       kind: .start, title: "البداية"))
+            list.append(AnnotationSpec(id: "\(prefix)-end", coordinate: last.coordinate,
+                                       kind: .end, title: "النهاية"))
+        }
+        if let preview = store.previewRoute, !tracker.isNavigating {
+            endpoints(preview.points, prefix: "preview")
+        }
+        if let nav = tracker.navRoute {
+            let pts = tracker.navReversed ? Array(nav.points.reversed()) : nav.points
+            endpoints(pts, prefix: "nav")
+        }
+        if tracker.recordPoints.count >= 1, let first = tracker.recordPoints.first {
+            list.append(AnnotationSpec(id: "rec-start", coordinate: first.coordinate,
+                                       kind: .start, title: "بداية التسجيل"))
+        }
+        if let loc = tracker.location {
+            list.append(AnnotationSpec(id: "user", coordinate: loc.coordinate,
+                                       kind: .user(style: markerStyle, rotation: userRotation)))
+        }
+        return list
     }
 
     var body: some View {
-        Chart {
-            ForEach(entries) { entry in
-                AreaMark(
-                    x: .value("التاريخ", entry.date),
-                    yStart: .value("الحد الأدنى", yDomain.lowerBound),
-                    yEnd: .value("الوزن", entry.valueKg)
-                )
-                .foregroundStyle(Palette.weightGradient.opacity(0.18))
-                .interpolationMethod(.catmullRom)
+        ZStack(alignment: .top) {
+            MapViewRepresentable(
+                mapType: mapKind.mkType,
+                overlays: overlays,
+                annotations: annotations,
+                followCoordinate: tracker.followMe ? tracker.location?.coordinate : nil,
+                centerRequest: store.centerRequest,
+                onUserPan: { if tracker.followMe { tracker.followMe = false } }
+            )
+            .ignoresSafeArea(edges: .top)
 
-                LineMark(
-                    x: .value("التاريخ", entry.date),
-                    y: .value("الوزن", entry.valueKg)
-                )
-                .foregroundStyle(Palette.weightGradient)
-                .lineStyle(StrokeStyle(lineWidth: 3, lineCap: .round))
-                .interpolationMethod(.catmullRom)
-                .symbol {
-                    Circle()
-                        .fill(Palette.weightColor)
-                        .frame(width: 7, height: 7)
+            VStack(spacing: 8) {
+                topBar
+                if tracker.offRoute { offRouteBanner }
+                if tracker.authStatus == .denied || tracker.authStatus == .restricted {
+                    permissionBanner
                 }
+                Spacer()
+                sideButtons
+                bottomPanel
             }
-            if target > 0 {
-                RuleMark(y: .value("الهدف", target))
-                    .foregroundStyle(Color.green.opacity(0.8))
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-                    .annotation(position: .top, alignment: .leading) {
-                        Text("الهدف \(Fmt.one(target))")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
-                    }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+        }
+        .sheet(item: $sheet) { s in
+            switch s {
+            case .saveRoute: SaveRouteSheet { sheet = nil }
+            case .savePlace: SavePlaceSheet(place: nil) { sheet = nil }
+            case .markerPicker: MarkerPickerSheet { sheet = nil }
             }
         }
-        .chartYScale(domain: yDomain)
-        .chartYAxis {
-            AxisMarks(position: .leading) { value in
-                AxisGridLine()
-                AxisValueLabel {
-                    if let v = value.as(Double.self) {
-                        Text(Fmt.one(v)).font(.caption2)
+    }
+
+    var topBar: some View {
+        HStack {
+            Text("مساري")
+                .font(.title2.bold())
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(.ultraThinMaterial, in: Capsule())
+            Spacer()
+            Menu {
+                ForEach(MapKind.allCases) { kind in
+                    Button {
+                        mapKindRaw = kind.rawValue
+                    } label: {
+                        Label(kind.title, systemImage: mapKind == kind ? "checkmark" : "map")
                     }
+                }
+            } label: {
+                Image(systemName: "square.3.layers.3d")
+                    .font(.title3).padding(9)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            AppearanceToggle()
+        }
+    }
+
+    var offRouteBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.title2)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("أنت خارج المسار!").font(.headline)
+                if let d = tracker.distanceToRoute {
+                    Text("بعدك عن الخط \(Fmt.distance(d))").font(.subheadline)
+                }
+            }
+            Spacer()
+            Button("كتم ٥ دقائق") { tracker.muteAlarm() }
+                .font(.subheadline.bold())
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(Color.white.opacity(0.25), in: Capsule())
+        }
+        .foregroundColor(.white)
+        .padding(12)
+        .background(Color.red, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(radius: 6)
+    }
+
+    var permissionBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "location.slash.fill")
+            Text("إذن الموقع مرفوض، فعّله من الإعدادات ليعمل التسجيل والإنذار.")
+                .font(.subheadline)
+            Spacer()
+            Button("الإعدادات") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            .font(.subheadline.bold())
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    var sideButtons: some View {
+        HStack {
+            Spacer()
+            VStack(spacing: 10) {
+                Button {
+                    tracker.followMe = true
+                    if let c = tracker.location?.coordinate { store.centerRequest = (c, UUID()) }
+                } label: {
+                    Image(systemName: tracker.followMe ? "location.fill" : "location")
+                        .font(.title3).padding(11)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                Button { sheet = .markerPicker } label: {
+                    Image(systemName: markerStyle.symbol)
+                        .font(.title3).padding(11)
+                        .background(.ultraThinMaterial, in: Circle())
                 }
             }
         }
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 5)) { _ in
-                AxisValueLabel(format: .dateTime.day().month())
-                    .font(.caption2)
+    }
+
+    @ViewBuilder
+    var bottomPanel: some View {
+        VStack(spacing: 12) {
+            if tracker.isNavigating {
+                navigationPanel
+            } else if tracker.recordState != .idle {
+                recordingPanel
+            } else {
+                idlePanel
+            }
+        }
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .shadow(radius: 8)
+    }
+
+    var idlePanel: some View {
+        VStack(spacing: 10) {
+            if let preview = store.previewRoute {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(preview.name).font(.headline)
+                        Text("\(Fmt.distance(preview.distanceMeters)) • \(Fmt.date(preview.createdAt))")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button("إخفاء") { store.previewRoute = nil }
+                        .font(.subheadline.bold())
+                }
+                HStack(spacing: 10) {
+                    Button {
+                        tracker.startNavigation(route: preview, reversed: true)
+                        store.previewRoute = nil
+                    } label: {
+                        Label("ابدأ الرجوع", systemImage: "arrow.uturn.backward")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+                    }
+                    .background(Color.green, in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundColor(.white)
+                    Button {
+                        tracker.startNavigation(route: preview, reversed: false)
+                        store.previewRoute = nil
+                    } label: {
+                        Label("اتبع المسار", systemImage: "arrow.forward")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+                    }
+                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundColor(.white)
+                }
+            }
+            HStack(spacing: 10) {
+                Button {
+                    tracker.requestPermission()
+                    tracker.startRecording()
+                } label: {
+                    Label("بدء تسجيل مسار", systemImage: "record.circle.fill")
+                        .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
+                }
+                .background(Color.orange, in: RoundedRectangle(cornerRadius: 14))
+                .foregroundColor(.white)
+                Button { sheet = .savePlace } label: {
+                    Label("سجّل مكاني", systemImage: "mappin.and.ellipse")
+                        .font(.headline).padding(.vertical, 14).padding(.horizontal, 14)
+                }
+                .background(Color.teal, in: RoundedRectangle(cornerRadius: 14))
+                .foregroundColor(.white)
+            }
+            if let loc = tracker.location {
+                Text("دقة GPS: \(Int(loc.horizontalAccuracy.rounded())) م • السرعة \(Fmt.speedKmh(loc.speed))")
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                Text("جارٍ تحديد موقعك…").font(.caption).foregroundColor(.secondary)
+            }
+        }
+    }
+
+    var recordingPanel: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Circle().fill(tracker.recordState == .recording ? Color.red : Color.gray)
+                    .frame(width: 12, height: 12)
+                Text(tracker.recordState == .recording ? "جارٍ التسجيل" : "إيقاف مؤقت")
+                    .font(.headline)
+                Spacer()
+                Text("\(tracker.recordPoints.count) نقطة")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            HStack {
+                StatBox(title: "المسافة", value: Fmt.distance(tracker.recordDistance), symbol: "road.lanes")
+                StatBox(title: "المدة", value: Fmt.duration(tracker.recordElapsed), symbol: "timer")
+                StatBox(title: "السرعة", value: Fmt.speedKmh(tracker.location?.speed ?? -1), symbol: "speedometer")
+                StatBox(title: "القصوى", value: Fmt.speedKmh(tracker.recordMaxSpeed), symbol: "gauge.high")
+            }
+            HStack(spacing: 10) {
+                if tracker.recordState == .recording {
+                    Button { tracker.pauseRecording() } label: {
+                        Label("إيقاف مؤقت", systemImage: "pause.fill")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+                    }
+                    .background(Color.gray.opacity(0.25), in: RoundedRectangle(cornerRadius: 14))
+                } else {
+                    Button { tracker.resumeRecording() } label: {
+                        Label("استئناف", systemImage: "play.fill")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+                    }
+                    .background(Color.green, in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundColor(.white)
+                }
+                Button { sheet = .savePlace } label: {
+                    Image(systemName: "mappin.and.ellipse").font(.headline)
+                        .padding(.vertical, 12).padding(.horizontal, 16)
+                }
+                .background(Color.teal, in: RoundedRectangle(cornerRadius: 14))
+                .foregroundColor(.white)
+                Button { sheet = .saveRoute } label: {
+                    Label("إنهاء وحفظ", systemImage: "stop.fill")
+                        .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+                }
+                .background(Color.red, in: RoundedRectangle(cornerRadius: 14))
+                .foregroundColor(.white)
+            }
+        }
+    }
+
+    var navigationPanel: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                if let bearing = tracker.bearingToTarget {
+                    let rel = bearing - (tracker.heading >= 0 ? tracker.heading : userRotation)
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 44))
+                        .foregroundColor(tracker.offRoute ? .red : .green)
+                        .rotationEffect(.degrees(rel))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text((tracker.navReversed ? "رجوع: " : "اتباع: ") + (tracker.navRoute?.name ?? ""))
+                        .font(.headline).lineLimit(1)
+                    if let b = tracker.bearingToTarget {
+                        Text("الاتجاه \(Fmt.compass(b)) (\(Int(b.rounded()))°)")
+                            .font(.subheadline).foregroundColor(.secondary)
+                    }
+                }
+                Spacer()
+                Button("إنهاء") { tracker.stopNavigation() }
+                    .font(.headline)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(Color.red.opacity(0.15), in: Capsule())
+                    .foregroundColor(.red)
+            }
+            ProgressView(value: tracker.navProgress)
+                .tint(.green)
+            HStack {
+                StatBox(title: "المتبقي", value: Fmt.distance(tracker.remainingDistance), symbol: "flag.checkered")
+                StatBox(title: "بعدك عن الخط",
+                        value: tracker.distanceToRoute.map { Fmt.distance($0) } ?? "—",
+                        symbol: "arrow.left.and.right")
+                StatBox(title: "التقدم", value: "\(Int((tracker.navProgress * 100).rounded()))٪", symbol: "chart.bar.fill")
+                StatBox(title: "السرعة", value: Fmt.speedKmh(tracker.location?.speed ?? -1), symbol: "speedometer")
             }
         }
     }
 }
 
-// MARK: - محرر قياس الوزن
+// MARK: - أوراق الحفظ والاختيار
 
-struct WeightEntryEditor: View {
-    @EnvironmentObject var store: AppStore
-    @Environment(\.dismiss) var dismiss
-    let entry: WeightEntry?
+struct SaveRouteSheet: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var tracker: Tracker
+    var onDone: () -> Void
+    @State private var name = ""
+    @State private var note = ""
+    @State private var showDiscard = false
 
-    @State private var valueText: String = ""
-    @State private var date: Date = Date()
-    @State private var note: String = ""
-    @State private var errorText: String? = nil
-
-    private var parsedValue: Double? {
-        let normalized = valueText
-            .replacingOccurrences(of: ",", with: ".")
-            .replacingOccurrences(of: "٫", with: ".")
-            .trimmingCharacters(in: .whitespaces)
-        return Double(normalized)
+    var defaultName: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ar")
+        f.dateFormat = "رحلة d MMMM yyyy - h:mm a"
+        return f.string(from: Date())
     }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("اسم المسار") {
+                    TextField(defaultName, text: $name)
+                    TextField("ملاحظة (اختياري)", text: $note)
+                }
+                Section {
+                    LabeledContent("المسافة", value: Fmt.distance(tracker.recordDistance))
+                    LabeledContent("المدة", value: Fmt.duration(tracker.recordElapsed))
+                    LabeledContent("النقاط", value: "\(tracker.recordPoints.count)")
+                }
+                Section {
+                    Button(role: .destructive) { showDiscard = true } label: {
+                        Text("حذف التسجيل بدون حفظ")
+                    }
+                }
+            }
+            .navigationTitle("حفظ المسار")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("رجوع") { onDone() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("حفظ") {
+                        let finalName = name.trimmingCharacters(in: .whitespaces).isEmpty ? defaultName : name
+                        if let route = tracker.finishRecording(name: finalName, note: note) {
+                            store.addRoute(route)
+                        }
+                        onDone()
+                    }
+                    .bold()
+                    .disabled(tracker.recordPoints.count < 2)
+                }
+            }
+            .confirmationDialog("حذف التسجيل نهائياً؟", isPresented: $showDiscard, titleVisibility: .visible) {
+                Button("حذف", role: .destructive) {
+                    tracker.discardRecording()
+                    onDone()
+                }
+                Button("إلغاء", role: .cancel) {}
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct SavePlaceSheet: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var tracker: Tracker
+    var place: SavedPlace?
+    var onDone: () -> Void
+    @State private var name = ""
+    @State private var note = ""
+    @State private var icon = "mappin"
+    @State private var colorName = "orange"
+
+    let icons = ["mappin", "tent.fill", "drop.fill", "tree.fill", "house.fill",
+                 "fuelpump.fill", "car.fill", "star.fill", "flag.fill", "mountain.2.fill"]
+    let colors = ["orange", "green", "blue", "purple", "red", "teal"]
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("الوزن") {
-                    HStack {
-                        TextField("مثال: 78.5", text: $valueText)
-                            .keyboardType(.decimalPad)
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
-                        Text("كغ").foregroundStyle(.secondary)
-                    }
-                    if let errorText = errorText {
-                        Text(errorText)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+                Section("المكان") {
+                    TextField("الاسم (مخيم، بئر، مدخل…)", text: $name)
+                    TextField("ملاحظة (اختياري)", text: $note)
+                }
+                Section("الأيقونة") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 52))], spacing: 12) {
+                        ForEach(icons, id: \.self) { ic in
+                            Button { icon = ic } label: {
+                                Image(systemName: ic)
+                                    .font(.title2)
+                                    .frame(width: 48, height: 48)
+                                    .background(icon == ic ? placeColor(colorName).opacity(0.25) : Color.gray.opacity(0.12),
+                                                in: Circle())
+                                    .foregroundColor(placeColor(colorName))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
-                Section("التاريخ والوقت") {
-                    DatePicker("وقت القياس", selection: $date,
-                               in: ...Date(),
-                               displayedComponents: [.date, .hourAndMinute])
+                Section("اللون") {
+                    HStack(spacing: 14) {
+                        ForEach(colors, id: \.self) { c in
+                            Button { colorName = c } label: {
+                                Circle().fill(placeColor(c))
+                                    .frame(width: 34, height: 34)
+                                    .overlay(Circle().stroke(Color.primary, lineWidth: colorName == c ? 3 : 0))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
-                Section("ملاحظة اختيارية") {
-                    TextField("مثال: بعد الاستيقاظ", text: $note)
+                if place == nil, tracker.location == nil {
+                    Section {
+                        Label("لا يوجد موقع GPS حالي بعد، انتظر ثواني ثم حاول.", systemImage: "location.slash")
+                            .foregroundColor(.red)
+                    }
                 }
             }
-            .navigationTitle(entry == nil ? "إضافة قياس" : "تعديل القياس")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(place == nil ? "سجّل مكاني" : "تعديل المكان")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("إلغاء") { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("إلغاء") { onDone() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("حفظ") { save() }
-                        .font(.headline)
+                    Button("حفظ") {
+                        let finalName = name.trimmingCharacters(in: .whitespaces).isEmpty ? "مكان محفوظ" : name
+                        if var p = place {
+                            p.name = finalName; p.note = note; p.icon = icon; p.colorName = colorName
+                            store.updatePlace(p)
+                        } else if let loc = tracker.location {
+                            store.addPlace(SavedPlace(
+                                name: finalName, note: note,
+                                lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
+                                icon: icon, colorName: colorName, createdAt: Date()))
+                        }
+                        onDone()
+                    }
+                    .bold()
+                    .disabled(place == nil && tracker.location == nil)
                 }
             }
             .onAppear {
-                if let entry = entry {
-                    valueText = Fmt.one(entry.valueKg)
-                    date = entry.date
-                    note = entry.note
-                } else if let current = store.currentWeight {
-                    valueText = Fmt.one(current)
+                if let p = place {
+                    name = p.name; note = p.note; icon = p.icon; colorName = p.colorName
                 }
             }
         }
-        .environment(\.layoutDirection, .rightToLeft)
-    }
-
-    private func save() {
-        guard let value = parsedValue, value >= 20, value <= 400 else {
-            errorText = "أدخل وزناً صحيحاً بين 20 و400 كغ."
-            return
-        }
-        if var existing = entry {
-            existing.valueKg = value
-            existing.date = date
-            existing.note = note.trimmingCharacters(in: .whitespaces)
-            store.update(existing)
-        } else {
-            store.add(WeightEntry(valueKg: value, date: date,
-                                  note: note.trimmingCharacters(in: .whitespaces)))
-        }
-        dismiss()
+        .presentationDetents([.medium, .large])
     }
 }
 
-// MARK: - شاشة الإحصائيات
-
-struct StatsView: View {
-    @EnvironmentObject var store: AppStore
-    @EnvironmentObject var pedometer: PedometerManager
-    @Binding var appearanceMode: String
-
-    private var goalDays: Int {
-        pedometer.lastDays.filter { $0.steps >= store.stepGoal }.count
+struct MarkerPickerSheet: View {
+    @AppStorage("markerStyle") private var markerStyleRaw = MarkerStyle.arrow.rawValue
+    var onDone: () -> Void
+    var body: some View {
+        NavigationStack {
+            List(MarkerStyle.allCases) { style in
+                Button {
+                    markerStyleRaw = style.rawValue
+                    onDone()
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: style.symbol)
+                            .font(.title2)
+                            .frame(width: 44, height: 44)
+                            .background(Color.orange.opacity(0.15), in: Circle())
+                            .foregroundColor(.orange)
+                        Text(style.title).foregroundColor(.primary)
+                        Spacer()
+                        if markerStyleRaw == style.rawValue {
+                            Image(systemName: "checkmark").foregroundColor(.orange).bold()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("شكل علامة موقعي")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("إغلاق") { onDone() } }
+            }
+        }
+        .presentationDetents([.medium])
     }
+}
 
-    private var weekDistanceKm: Double {
-        pedometer.lastDays.map(\.distanceMeters).reduce(0, +) / 1000
-    }
+// MARK: - GPX
 
-    private var weekCalories: Int {
-        HealthCalc.walkingCalories(
-            distanceMeters: pedometer.lastDays.map(\.distanceMeters).reduce(0, +),
-            steps: pedometer.weekTotal,
-            weightKg: store.currentWeight)
+enum GPX {
+    static func export(route: SavedRoute) -> URL? {
+        var s = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        s += "<gpx version=\"1.1\" creator=\"مساري\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n"
+        s += "<trk><name>\(escape(route.name))</name><trkseg>\n"
+        let f = ISO8601DateFormatter()
+        for p in route.points {
+            s += "<trkpt lat=\"\(p.lat)\" lon=\"\(p.lon)\"><ele>\(p.altitude)</ele><time>\(f.string(from: p.time))</time></trkpt>\n"
+        }
+        s += "</trkseg></trk></gpx>"
+        let safe = route.name.replacingOccurrences(of: "/", with: "-")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(safe).gpx")
+        do { try s.write(to: url, atomically: true, encoding: .utf8); return url } catch { return nil }
     }
+    static func escape(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+    static func importRoute(from url: URL) -> SavedRoute? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let pattern = "lat=\"([\\-0-9.]+)\"\\s+lon=\"([\\-0-9.]+)\""
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = text as NSString
+        var points: [TrackPoint] = []
+        for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            if let lat = Double(ns.substring(with: m.range(at: 1))),
+               let lon = Double(ns.substring(with: m.range(at: 2))) {
+                points.append(TrackPoint(lat: lat, lon: lon, time: Date(), speed: -1, altitude: 0))
+            }
+        }
+        guard points.count >= 2 else { return nil }
+        var dist = 0.0
+        for i in 1..<points.count { dist += points[i].location.distance(from: points[i - 1].location) }
+        let name = url.deletingPathExtension().lastPathComponent
+        return SavedRoute(name: name, note: "مستورد من GPX", createdAt: Date(),
+                          points: points, distanceMeters: dist, durationSeconds: 0)
+    }
+}
+
+// MARK: - مساراتي
+
+struct RoutesScreen: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var tracker: Tracker
+    @State private var selected: SavedRoute? = nil
+    @State private var showImporter = false
+    @State private var importError = false
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                AppHeader(title: "الإحصائيات",
-                          subtitle: "أرقامك خلال آخر 7 أيام",
-                          appearanceMode: $appearanceMode)
-
-                if !pedometer.isAvailable {
-                    Card {
-                        EmptyState(icon: "chart.bar",
-                                   title: "لا توجد بيانات خطوات",
-                                   message: "هذا الجهاز لا يدعم عدّ الخطوات بحساس الحركة.")
-                    }
-                } else if pedometer.authorization == .denied
-                            || pedometer.authorization == .restricted {
-                    Card {
-                        VStack(spacing: 12) {
-                            EmptyState(icon: "lock.shield",
-                                       title: "إذن الحركة مطلوب",
-                                       message: "فعّل إذن «الحركة واللياقة» من الإعدادات لتظهر إحصائيات خطواتك.")
-                            Button {
-                                if let url = URL(string: UIApplication.openSettingsURLString) {
-                                    UIApplication.shared.open(url)
-                                }
-                            } label: {
-                                Text("فتح الإعدادات")
-                                    .font(.headline)
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(RoundedRectangle(cornerRadius: 14).fill(Palette.stepsGradient))
-                            }
-                        }
+        NavigationStack {
+            Group {
+                if store.routes.isEmpty {
+                    VStack(spacing: 14) {
+                        Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
+                            .font(.system(size: 54)).foregroundColor(.orange)
+                        Text("لا مسارات محفوظة بعد").font(.title3.bold())
+                        Text("من تبويب الخريطة اضغط «بدء تسجيل مسار» وامشِ، ثم احفظه باسم لترجع معه متى شئت.")
+                            .multilineTextAlignment(.center)
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 30)
                     }
                 } else {
-                    Card {
-                        VStack(alignment: .leading, spacing: 12) {
-                            SectionTitle(title: "خطوات آخر 7 أيام", icon: "chart.bar.fill")
-                            if pedometer.lastDays.isEmpty {
-                                Text("جارٍ تحميل البيانات…")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                WeekStepsChart(days: pedometer.lastDays, goal: store.stepGoal)
-                                    .frame(height: 210)
-                            }
-                        }
-                    }
-
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        StatTile(icon: "sum",
-                                 title: "مجموع الأسبوع",
-                                 value: Fmt.int(pedometer.weekTotal),
-                                 unit: "خطوة",
-                                 gradient: Palette.stepsGradient)
-                        StatTile(icon: "chart.line.uptrend.xyaxis",
-                                 title: "المتوسط اليومي",
-                                 value: Fmt.int(pedometer.weekAverage),
-                                 unit: "خطوة",
-                                 gradient: Palette.distanceGradient)
-                        StatTile(icon: "trophy.fill",
-                                 title: "أفضل يوم",
-                                 value: Fmt.int(pedometer.bestDay?.steps ?? 0),
-                                 unit: pedometer.bestDay.map { Fmt.dayLabel($0.date) } ?? "خطوة",
-                                 gradient: Palette.floorsGradient)
-                        StatTile(icon: "flame.fill",
-                                 title: "سعرات الأسبوع",
-                                 value: Fmt.int(weekCalories),
-                                 unit: "سعرة",
-                                 gradient: Palette.caloriesGradient)
-                        StatTile(icon: "point.topleft.down.curvedto.point.bottomright.up",
-                                 title: "مسافة الأسبوع",
-                                 value: Fmt.one(weekDistanceKm),
-                                 unit: "كم",
-                                 gradient: Palette.distanceGradient)
-                        StatTile(icon: "target",
-                                 title: "أيام تحقيق الهدف",
-                                 value: Fmt.int(goalDays),
-                                 unit: "من 7 أيام",
-                                 gradient: Palette.weightGradient)
-                    }
-
-                    Card {
-                        VStack(alignment: .leading, spacing: 10) {
-                            SectionTitle(title: "سلسلة الهدف", icon: "flame.circle.fill",
-                                         color: .orange)
-                            let streak = pedometer.streak(goal: store.stepGoal)
-                            Text(streak > 0
-                                 ? "حققت هدفك \(Fmt.int(streak)) \(streak == 1 ? "يوم" : "أيام") متتالية. واصل."
-                                 : "حقق هدف اليوم لتبدأ سلسلة جديدة.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            if pedometer.previousWeekAvailable {
-                                Divider()
-                                let diff = pedometer.weekTotal - pedometer.previousWeekTotal
-                                HStack(spacing: 6) {
-                                    Image(systemName: diff >= 0 ? "arrow.up.right" : "arrow.down.right")
-                                        .foregroundStyle(diff >= 0 ? .green : .orange)
-                                    Text("مقارنة بالأسبوع الماضي: \(diff >= 0 ? "+" : "−")\(Fmt.int(abs(diff))) خطوة")
-                                        .font(.subheadline)
+                    List {
+                        ForEach(store.routes) { route in
+                            Button { selected = route } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "road.lanes")
+                                        .font(.title2)
+                                        .frame(width: 46, height: 46)
+                                        .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+                                        .foregroundColor(.orange)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(route.name).font(.headline).foregroundColor(.primary)
+                                        Text("\(Fmt.distance(route.distanceMeters)) • \(Fmt.duration(route.durationSeconds)) • \(route.points.count) نقطة")
+                                            .font(.caption).foregroundColor(.secondary)
+                                        Text(Fmt.date(route.createdAt))
+                                            .font(.caption2).foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.left").foregroundColor(.secondary)
                                 }
-                            } else {
-                                Text("بيانات الأسبوع الماضي غير متاحة من النظام بعد؛ تظهر المقارنة مع مرور الأيام.")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
                             }
+                        }
+                        .onDelete { idx in
+                            for i in idx { store.deleteRoute(store.routes[i]) }
                         }
                     }
                 }
-
-                // ملخص الوزن
-                Card {
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionTitle(title: "ملخص الوزن", icon: "scalemass.fill",
-                                     color: Palette.weightColor)
-                        if store.entries.isEmpty {
-                            Text("لا توجد قياسات وزن بعد. أضف قياساً من تبويب الوزن.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            if store.sortedAscending.count >= 2 {
-                                WeightChart(entries: store.sortedAscending,
-                                            target: store.targetWeightKg)
-                                    .frame(height: 190)
-                            }
-                            HStack {
-                                statPair(title: "الحالي",
-                                         value: store.currentWeight.map { "\(Fmt.one($0)) كغ" } ?? "—")
-                                Spacer()
-                                statPair(title: "منذ البداية",
-                                         value: store.changeSinceFirst.map { "\(Fmt.signedOne($0)) كغ" } ?? "—")
-                                Spacer()
-                                statPair(title: "عدد القياسات",
-                                         value: Fmt.int(store.entries.count))
-                            }
-                        }
-                    }
-                }
-
-                RightsFooter()
             }
-            .padding(16)
-        }
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
-    }
-
-    @ViewBuilder
-    func statPair(title: String, value: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value).font(.headline)
-            Text(title).font(.caption).foregroundStyle(.secondary)
+            .navigationTitle("مساراتي")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showImporter = true } label: {
+                        Label("استيراد GPX", systemImage: "square.and.arrow.down")
+                    }
+                }
+            }
+            .sheet(item: $selected) { route in
+                RouteDetailSheet(route: route) { selected = nil }
+            }
+            .fileImporter(isPresented: $showImporter,
+                          allowedContentTypes: [UTType(filenameExtension: "gpx") ?? .xml, .xml],
+                          allowsMultipleSelection: false) { result in
+                if case .success(let urls) = result, let url = urls.first,
+                   let route = GPX.importRoute(from: url) {
+                    store.addRoute(route)
+                } else {
+                    importError = true
+                }
+            }
+            .alert("تعذر استيراد الملف", isPresented: $importError) {
+                Button("حسناً", role: .cancel) {}
+            } message: {
+                Text("تأكد أن الملف بصيغة GPX ويحتوي نقاط مسار.")
+            }
         }
     }
 }
 
-// MARK: - شاشة الإعدادات
-
-struct SettingsView: View {
-    @EnvironmentObject var store: AppStore
-    @Binding var appearanceMode: String
-    @State private var showingDeleteConfirm = false
-    @State private var reminderTime: Date = Date()
+struct RouteDetailSheet: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var tracker: Tracker
+    var route: SavedRoute
+    var onDone: () -> Void
+    @State private var name = ""
+    @State private var note = ""
+    @State private var showDelete = false
+    @State private var exportURL: URL? = nil
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("هدف الخطوات اليومي") {
-                    HStack {
-                        Image(systemName: "figure.walk")
-                            .foregroundStyle(Palette.stepsColor)
-                        Text("\(Fmt.int(store.stepGoal)) خطوة")
-                            .font(.headline)
-                        Spacer()
-                    }
-                    Slider(value: Binding(
-                        get: { Double(store.stepGoal) },
-                        set: { store.stepGoal = Int(($0 / 500).rounded()) * 500 }
-                    ), in: 2000...20000, step: 500)
-                    .tint(Palette.stepsColor)
-                    Stepper("تعديل دقيق", value: $store.stepGoal,
-                            in: 1000...30000, step: 100)
-                }
-
-                Section("بيانات الجسم") {
-                    HStack {
-                        Text("الطول")
-                        Spacer()
-                        Text("\(Fmt.int(Int(store.heightCm))) سم")
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(value: $store.heightCm, in: 120...220, step: 1)
-                        .tint(Palette.weightColor)
-                    HStack {
-                        Text("الوزن المستهدف")
-                        Spacer()
-                        Text(store.targetWeightKg > 0
-                             ? "\(Fmt.one(store.targetWeightKg)) كغ" : "غير محدد")
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(value: $store.targetWeightKg, in: 0...150, step: 0.5)
-                        .tint(Palette.weightColor)
-                    Picker("الجنس", selection: $store.gender) {
-                        Text("ذكر").tag("ذكر")
-                        Text("أنثى").tag("أنثى")
-                    }
-                    Stepper("العمر: \(Fmt.int(store.age)) سنة",
-                            value: $store.age, in: 10...100)
-                    Text("الطول يستخدم لحساب مؤشر كتلة الجسم، والوزن الحالي لحساب السعرات التقديرية.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("تذكير قياس الوزن") {
-                    Toggle("تذكير يومي", isOn: $store.reminderEnabled)
-                        .onChange(of: store.reminderEnabled) { _ in
-                            store.applyReminder()
-                        }
-                    if store.reminderEnabled {
-                        DatePicker("وقت التذكير", selection: $reminderTime,
-                                   displayedComponents: .hourAndMinute)
-                            .onChange(of: reminderTime) { newValue in
-                                let comps = Calendar.current.dateComponents(
-                                    [.hour, .minute], from: newValue)
-                                store.reminderHour = comps.hour ?? 8
-                                store.reminderMinute = comps.minute ?? 0
-                                store.applyReminder()
-                            }
-                    }
-                }
-
-                Section("المظهر") {
-                    Picker("الوضع", selection: $appearanceMode) {
-                        Label("نهاري", systemImage: "sun.max.fill").tag("light")
-                        Label("ليلي", systemImage: "moon.fill").tag("dark")
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                Section("البيانات") {
-                    Button(role: .destructive) {
-                        showingDeleteConfirm = true
-                    } label: {
-                        Label("مسح كل قياسات الوزن", systemImage: "trash")
-                    }
-                    .disabled(store.entries.isEmpty)
-                }
-
                 Section {
-                    RightsFooter()
-                        .listRowBackground(Color.clear)
+                    HStack {
+                        StatBox(title: "المسافة", value: Fmt.distance(route.distanceMeters), symbol: "road.lanes")
+                        StatBox(title: "المدة", value: Fmt.duration(route.durationSeconds), symbol: "timer")
+                        StatBox(title: "النقاط", value: "\(route.points.count)", symbol: "mappin")
+                    }
+                    Text(Fmt.date(route.createdAt)).font(.caption).foregroundColor(.secondary)
+                }
+                Section("الاسم والملاحظة") {
+                    TextField("اسم المسار", text: $name)
+                    TextField("ملاحظة", text: $note)
+                    Button("حفظ الاسم") {
+                        store.renameRoute(route, name: name, note: note)
+                    }
+                }
+                Section {
+                    Button {
+                        tracker.startNavigation(route: route, reversed: true)
+                        store.previewRoute = nil
+                        store.selectedTab = 0
+                        onDone()
+                    } label: {
+                        Label("ابدأ الرجوع مع هذا المسار", systemImage: "arrow.uturn.backward")
+                            .font(.headline)
+                    }
+                    Button {
+                        tracker.startNavigation(route: route, reversed: false)
+                        store.previewRoute = nil
+                        store.selectedTab = 0
+                        onDone()
+                    } label: {
+                        Label("اتبع المسار باتجاهه الأصلي", systemImage: "arrow.forward")
+                    }
+                    Button {
+                        store.previewRoute = route
+                        if let first = route.points.first {
+                            store.showOnMap(coordinate: first.coordinate)
+                        } else { store.selectedTab = 0 }
+                        onDone()
+                    } label: {
+                        Label("عرض على الخريطة", systemImage: "map")
+                    }
+                    Button {
+                        exportURL = GPX.export(route: route)
+                    } label: {
+                        Label("تصدير ومشاركة GPX", systemImage: "square.and.arrow.up")
+                    }
+                    if let url = exportURL {
+                        ShareLink(item: url) {
+                            Label("مشاركة ملف GPX", systemImage: "shareplay")
+                        }
+                    }
+                }
+                Section {
+                    Button(role: .destructive) { showDelete = true } label: {
+                        Label("حذف المسار", systemImage: "trash")
+                    }
+                }
+            }
+            .navigationTitle(route.name)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("إغلاق") { onDone() } }
+            }
+            .onAppear { name = route.name; note = route.note }
+            .confirmationDialog("حذف «\(route.name)» نهائياً؟", isPresented: $showDelete, titleVisibility: .visible) {
+                Button("حذف", role: .destructive) {
+                    if tracker.navRoute?.id == route.id { tracker.stopNavigation() }
+                    store.deleteRoute(route)
+                    onDone()
+                }
+                Button("إلغاء", role: .cancel) {}
+            }
+        }
+        .presentationDetents([.large])
+    }
+}
+
+// MARK: - أماكني
+
+struct PlacesScreen: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var tracker: Tracker
+    @State private var editing: SavedPlace? = nil
+    @State private var adding = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if store.places.isEmpty {
+                    VStack(spacing: 14) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.system(size: 54)).foregroundColor(.teal)
+                        Text("لا أماكن محفوظة بعد").font(.title3.bold())
+                        Text("سجّل المخيم أو البئر أو مدخل البر بزر «سجّل مكاني» في الخريطة، وستراه هنا مع بعده واتجاهه عنك.")
+                            .multilineTextAlignment(.center)
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 30)
+                    }
+                } else {
+                    List {
+                        ForEach(store.places) { place in
+                            Button { store.showOnMap(coordinate: place.coordinate) } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: place.icon)
+                                        .font(.title2)
+                                        .frame(width: 46, height: 46)
+                                        .background(placeColor(place.colorName).opacity(0.18),
+                                                    in: RoundedRectangle(cornerRadius: 12))
+                                        .foregroundColor(placeColor(place.colorName))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(place.name).font(.headline).foregroundColor(.primary)
+                                        if !place.note.isEmpty {
+                                            Text(place.note).font(.caption).foregroundColor(.secondary)
+                                        }
+                                        if let loc = tracker.location {
+                                            let d = loc.distance(from: CLLocation(latitude: place.lat, longitude: place.lon))
+                                            let b = Fmt.bearing(from: loc.coordinate, to: place.coordinate)
+                                            Text("يبعد \(Fmt.distance(d)) باتجاه \(Fmt.compass(b))")
+                                                .font(.caption).foregroundColor(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    Button { editing = place } label: {
+                                        Image(systemName: "pencil").foregroundColor(.orange)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .onDelete { idx in
+                            for i in idx { store.deletePlace(store.places[i]) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("أماكني")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { adding = true } label: {
+                        Label("سجّل مكاني", systemImage: "plus")
+                    }
+                }
+            }
+            .sheet(isPresented: $adding) {
+                SavePlaceSheet(place: nil) { adding = false }
+            }
+            .sheet(item: $editing) { place in
+                SavePlaceSheet(place: place) { editing = nil }
+            }
+        }
+    }
+}
+
+// MARK: - الإعدادات
+
+struct SettingsScreen: View {
+    @EnvironmentObject var tracker: Tracker
+    @AppStorage("appearanceMode") private var appearanceMode = "light"
+    @AppStorage("markerStyle") private var markerStyleRaw = MarkerStyle.arrow.rawValue
+    @AppStorage("mapKind") private var mapKindRaw = MapKind.hybrid.rawValue
+    @AppStorage("alarmEnabled") private var alarmEnabled = true
+    @AppStorage("alarmDistance") private var alarmDistance = 50.0
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("إنذار الخروج عن المسار") {
+                    Toggle("تفعيل الإنذار الصوتي والاهتزاز", isOn: $alarmEnabled)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("مسافة الإنذار")
+                            Spacer()
+                            Text(Fmt.distance(alarmDistance)).bold().foregroundColor(.orange)
+                        }
+                        Slider(value: $alarmDistance, in: 10...500, step: 10)
+                            .disabled(!alarmEnabled)
+                        Text("إذا بعدت عن خط المسار أكثر من هذه المسافة أثناء الرجوع أو الاتباع، ينطلق الإنذار ويتكرر كل ٥ ثوانٍ حتى تعود للخط أو تكتمه.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                Section("علامة موقعي على الخريطة") {
+                    ForEach(MarkerStyle.allCases) { style in
+                        Button { markerStyleRaw = style.rawValue } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: style.symbol)
+                                    .frame(width: 36, height: 36)
+                                    .background(Color.orange.opacity(0.15), in: Circle())
+                                    .foregroundColor(.orange)
+                                Text(style.title).foregroundColor(.primary)
+                                Spacer()
+                                if markerStyleRaw == style.rawValue {
+                                    Image(systemName: "checkmark").foregroundColor(.orange).bold()
+                                }
+                            }
+                        }
+                    }
+                }
+                Section("الخريطة والمظهر") {
+                    Picker("نوع الخريطة", selection: $mapKindRaw) {
+                        ForEach(MapKind.allCases) { kind in
+                            Text(kind.title).tag(kind.rawValue)
+                        }
+                    }
+                    Toggle("الوضع الليلي", isOn: Binding(
+                        get: { appearanceMode == "dark" },
+                        set: { appearanceMode = $0 ? "dark" : "light" }))
+                    Toggle("تتبع موقعي تلقائياً على الخريطة", isOn: $tracker.followMe)
+                    Text("الوضع الليلي يؤثر على واجهة التطبيق؛ صور القمر الصناعي لا تتغير.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Section("معلومات مهمة") {
+                    Label("بلاطات الخريطة تحتاج إنترنت عند أول تحميل وتُخزّن مؤقتاً، لكن تسجيل GPS والمسار والإنذار تعمل بدون شبكة. افتح منطقة رحلتك على الخريطة قبل دخول البر.",
+                          systemImage: "wifi.slash")
+                        .font(.subheadline)
+                    Label("لا تستخدم الجوال أثناء القيادة؛ الإنذار صوتي لهذا الغرض، وقف في مكان آمن قبل لمس الشاشة.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                    Label("التسجيل في الخلفية يستهلك البطارية؛ اشحن الجوال في السيارة في الرحلات الطويلة.",
+                          systemImage: "battery.50")
+                        .font(.subheadline)
+                }
+                Section {
+                    HStack {
+                        Spacer()
+                        Text("الحقوق محفوظة أبوتركي")
+                            .font(.subheadline).foregroundColor(.secondary)
+                        Spacer()
+                    }
                 }
             }
             .navigationTitle("الإعدادات")
-            .onAppear {
-                var comps = DateComponents()
-                comps.hour = store.reminderHour
-                comps.minute = store.reminderMinute
-                reminderTime = Calendar.current.date(from: comps) ?? Date()
-            }
-            .confirmationDialog("مسح كل قياسات الوزن؟",
-                                isPresented: $showingDeleteConfirm,
-                                titleVisibility: .visible) {
-                Button("مسح الكل", role: .destructive) {
-                    store.deleteAll()
-                }
-                Button("إلغاء", role: .cancel) {}
-            } message: {
-                Text("سيتم حذف سجل الوزن بالكامل ولا يمكن التراجع.")
-            }
         }
     }
 }
