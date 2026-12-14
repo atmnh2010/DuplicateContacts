@@ -35,7 +35,7 @@ jobs:
           files = {
               "Assets.xcassets/Contents.json": {"info": {"author": "xcode", "version": 1}},
               "Assets.xcassets/AppIcon.appiconset/Contents.json": {"images": [{"filename": "icon-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}], "info": {"author": "xcode", "version": 1}},
-              "Assets.xcassets/AccentColor.colorset/Contents.json": {"colors": [{"color": {"color-space": "srgb", "components": {"alpha": "1.000", "blue": "0.45", "green": "0.80", "red": "0.10"}}, "idiom": "universal"}], "info": {"author": "xcode", "version": 1}},
+              "Assets.xcassets/AccentColor.colorset/Contents.json": {"colors": [{"color": {"color-space": "srgb", "components": {"alpha": "1.000", "blue": "0.10", "green": "0.45", "red": "0.95"}}, "idiom": "universal"}], "info": {"author": "xcode", "version": 1}},
           }
           for p, data in files.items():
               if not os.path.exists(p):
