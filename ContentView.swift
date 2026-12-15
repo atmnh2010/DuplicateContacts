@@ -5,6 +5,7 @@ import AudioToolbox
 import UniformTypeIdentifiers
 import MapLibre
 import Network
+import Compression
 
 // MARK: - النماذج
 
@@ -167,6 +168,8 @@ final class Store: ObservableObject {
     @Published var previewRoute: SavedRoute? = nil
     @Published var centerRequest: (coordinate: CLLocationCoordinate2D, token: UUID)? = nil
     @Published var boundsRequest: (sw: CLLocationCoordinate2D, ne: CLLocationCoordinate2D, token: UUID)? = nil
+    @Published var pickingDestination = false
+    @Published var destinationRequest: (coordinate: CLLocationCoordinate2D, token: UUID)? = nil
 
     private var routesURL: URL { docs.appendingPathComponent("routes.json") }
     private var placesURL: URL { docs.appendingPathComponent("places.json") }
@@ -634,6 +637,7 @@ struct MapViewRepresentable: UIViewRepresentable {
     var followCoordinate: CLLocationCoordinate2D?
     var centerRequest: (coordinate: CLLocationCoordinate2D, token: UUID)?
     var onUserPan: () -> Void
+    var onTap: (CLLocationCoordinate2D) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(onUserPan: onUserPan) }
 
@@ -651,11 +655,16 @@ struct MapViewRepresentable: UIViewRepresentable {
                                          action: #selector(Coordinator.panned(_:)))
         pan.delegate = context.coordinator
         map.addGestureRecognizer(pan)
+        let tap = UITapGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.tapped(_:)))
+        tap.delegate = context.coordinator
+        map.addGestureRecognizer(tap)
         return map
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
         context.coordinator.onUserPan = onUserPan
+        context.coordinator.onTap = onTap
         if map.mapType != mapType { map.mapType = mapType }
 
         // الخطوط: مزامنة بالمعرّف
@@ -739,6 +748,11 @@ struct MapViewRepresentable: UIViewRepresentable {
 
     final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         var onUserPan: () -> Void
+        var onTap: (CLLocationCoordinate2D) -> Void = { _ in }
+        @objc func tapped(_ g: UITapGestureRecognizer) {
+            guard let map = g.view as? MKMapView else { return }
+            onTap(map.convert(g.location(in: map), toCoordinateFrom: map))
+        }
         var lastCenterToken: UUID? = nil
         init(onUserPan: @escaping () -> Void) { self.onUserPan = onUserPan }
 
@@ -953,6 +967,247 @@ final class OfflineManager: ObservableObject {
 
 
 
+
+// MARK: - التنقل الصحراوي (شبكة طرق ودروب السعودية)
+final class DesertGraphManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
+    static let shared = DesertGraphManager()
+    static let downloadURL = URL(string: "https://github.com/atmnh2010/DuplicateContacts/releases/download/desert-graph-v1/desert-graph2.zz")!
+    static var fileURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("desert-graph2.zz")
+    }
+    @Published var installed = FileManager.default.fileExists(atPath: DesertGraphManager.fileURL.path)
+    @Published var progress: Double? = nil
+    @Published var errorText: String? = nil
+    private var task: URLSessionDownloadTask? = nil
+    func download() {
+        guard progress == nil else { return }
+        errorText = nil; progress = 0
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
+        task = session.downloadTask(with: Self.downloadURL); task?.resume()
+    }
+    func cancel() { task?.cancel(); task = nil; progress = nil }
+    func delete() { try? FileManager.default.removeItem(at: Self.fileURL); installed = false }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        if totalBytesExpectedToWrite > 0 { progress = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite) }
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        let dest = Self.fileURL
+        try? FileManager.default.removeItem(at: dest)
+        do { try FileManager.default.moveItem(at: location, to: dest); installed = true }
+        catch { errorText = "تعذر حفظ شبكة التنقل على الجهاز." }
+        progress = nil; task = nil
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error, (error as NSError).code != NSURLErrorCancelled {
+            errorText = "تعذر تنزيل شبكة التنقل، تأكد من الاتصال وحاول مرة أخرى."
+        }
+        if error != nil { progress = nil; self.task = nil }
+    }
+}
+
+final class DesertRouter: ObservableObject {
+    static let shared = DesertRouter()
+    @Published var busy = false
+    @Published var statusText: String? = nil
+    private var loaded = false
+    private var nodeCount = 0
+    private var coords: [Int32] = []
+    private var offsets: [UInt32] = []
+    private var edges: [UInt32] = []   // to, weight, geomOffset, geomCount
+    private var geom: [Int32] = []
+    private var grid: [Int64: [Int32]] = [:]
+
+    private func decompress(_ data: Data) -> Data? {
+        let capacity = 160_000_000
+        let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        defer { dst.deallocate() }
+        func attempt(_ src: Data) -> Data? {
+            let written = src.withUnsafeBytes { raw -> Int in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dst, capacity, base, src.count, nil, COMPRESSION_ZLIB)
+            }
+            return written > 0 ? Data(bytes: dst, count: written) : nil
+        }
+        if let out = attempt(data) { return out }
+        if data.count > 6 { return attempt(data.subdata(in: 2..<(data.count - 4))) }
+        return nil
+    }
+
+    private func loadIfNeeded() -> Bool {
+        if loaded { return true }
+        guard let raw = try? Data(contentsOf: DesertGraphManager.fileURL),
+              let data = decompress(raw), data.count > 18,
+              String(bytes: data[0..<6], encoding: .ascii) == "MSARG2" else { return false }
+        func u32(_ offset: Int) -> Int {
+            data.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+        }
+        nodeCount = u32(6)
+        let edgeCount = u32(10)
+        let geomCount = u32(14)
+        var i = 18
+        func int32s(_ count: Int) -> [Int32] {
+            defer { i += count * 4 }
+            return data.withUnsafeBytes { raw in
+                Array(UnsafeBufferPointer(start: raw.baseAddress!.advanced(by: i)
+                    .assumingMemoryBound(to: Int32.self), count: count))
+            }
+        }
+        func uint32s(_ count: Int) -> [UInt32] {
+            defer { i += count * 4 }
+            return data.withUnsafeBytes { raw in
+                Array(UnsafeBufferPointer(start: raw.baseAddress!.advanced(by: i)
+                    .assumingMemoryBound(to: UInt32.self), count: count))
+            }
+        }
+        coords = int32s(nodeCount * 2)
+        offsets = uint32s(nodeCount + 1)
+        edges = uint32s(edgeCount * 4)
+        geom = int32s(geomCount * 2)
+        grid = [:]
+        for node in 0..<nodeCount {
+            let key = Int64(coords[node * 2] / 5000) * 100000 + Int64(coords[node * 2 + 1] / 5000)
+            grid[key, default: []].append(Int32(node))
+        }
+        loaded = true
+        return true
+    }
+
+    private func nearestNode(to c: CLLocationCoordinate2D) -> Int32? {
+        let x = Int32(c.longitude * 100000), y = Int32(c.latitude * 100000)
+        let cx = x / 5000, cy = y / 5000
+        var best: Int32? = nil
+        var bestD = Int64.max
+        for ring in 0...12 {
+            for gx in (cx - Int32(ring))...(cx + Int32(ring)) {
+                for gy in (cy - Int32(ring))...(cy + Int32(ring)) {
+                    if ring > 0 && abs(gx - cx) != ring && abs(gy - cy) != ring { continue }
+                    let key = Int64(gx) * 100000 + Int64(gy)
+                    for node in grid[key] ?? [] {
+                        let dx = Int64(coords[Int(node) * 2] - x)
+                        let dy = Int64(coords[Int(node) * 2 + 1] - y)
+                        let d = dx * dx + dy * dy
+                        if d < bestD { bestD = d; best = node }
+                    }
+                }
+            }
+            if best != nil && ring >= 1 { break }
+        }
+        return best
+    }
+
+    func route(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D,
+               completion: @escaping (SavedRoute?) -> Void) {
+        busy = true
+        statusText = "جارٍ حساب الطريق عبر الدروب…"
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let result = computeRoute(from: from, to: to)
+            DispatchQueue.main.async {
+                self.busy = false
+                self.statusText = result == nil
+                    ? "تعذر إيجاد طريق لهذه الوجهة عبر الدروب، جرّب نقطة أقرب لطريق أو درب."
+                    : nil
+                completion(result)
+            }
+        }
+    }
+
+    private func computeRoute(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D) -> SavedRoute? {
+        guard loadIfNeeded(),
+              let start = nearestNode(to: from),
+              let goal = nearestNode(to: to) else { return nil }
+        let goalX = Double(coords[Int(goal) * 2]), goalY = Double(coords[Int(goal) * 2 + 1])
+        func heuristic(_ node: Int32) -> UInt32 {
+            let dx = (Double(coords[Int(node) * 2]) - goalX) * 0.95
+            let dy = Double(coords[Int(node) * 2 + 1]) - goalY
+            return UInt32((dx * dx + dy * dy).squareRoot() * 1.1)
+        }
+        var dist = [UInt32](repeating: UInt32.max, count: nodeCount)
+        var prevEdge = [Int32](repeating: -1, count: nodeCount)
+        var prevNode = [Int32](repeating: -1, count: nodeCount)
+        var heapF: [UInt32] = []
+        var heapN: [Int32] = []
+        func push(_ f: UInt32, _ node: Int32) {
+            heapF.append(f); heapN.append(node)
+            var i = heapF.count - 1
+            while i > 0 {
+                let p = (i - 1) / 2
+                if heapF[p] <= heapF[i] { break }
+                heapF.swapAt(p, i); heapN.swapAt(p, i); i = p
+            }
+        }
+        func pop() -> Int32? {
+            guard !heapF.isEmpty else { return nil }
+            let top = heapN[0]
+            let lastF = heapF.removeLast(), lastN = heapN.removeLast()
+            if !heapF.isEmpty {
+                heapF[0] = lastF; heapN[0] = lastN
+                var i = 0
+                while true {
+                    var smallest = i
+                    let l = i * 2 + 1, r = l + 1
+                    if l < heapF.count && heapF[l] < heapF[smallest] { smallest = l }
+                    if r < heapF.count && heapF[r] < heapF[smallest] { smallest = r }
+                    if smallest == i { break }
+                    heapF.swapAt(i, smallest); heapN.swapAt(i, smallest); i = smallest
+                }
+            }
+            return top
+        }
+        dist[Int(start)] = 0
+        push(heuristic(start), start)
+        var found = false
+        while let node = pop() {
+            if node == goal { found = true; break }
+            let base = dist[Int(node)]
+            if base == UInt32.max { continue }
+            for ei in Int(offsets[Int(node)])..<Int(offsets[Int(node) + 1]) {
+                let next = Int32(edges[ei * 4])
+                let nd = base + edges[ei * 4 + 1]
+                if nd < dist[Int(next)] {
+                    dist[Int(next)] = nd
+                    prevEdge[Int(next)] = Int32(ei)
+                    prevNode[Int(next)] = node
+                    push(nd + heuristic(next), next)
+                }
+            }
+        }
+        guard found || dist[Int(goal)] != UInt32.max else { return nil }
+        var edgeChain: [Int] = []
+        var cur = goal
+        while cur != start {
+            let ei = prevEdge[Int(cur)]
+            if ei < 0 { return nil }
+            edgeChain.append(Int(ei))
+            cur = prevNode[Int(cur)]
+        }
+        edgeChain.reverse()
+        var points: [TrackPoint] = [TrackPoint(lat: from.latitude, lon: from.longitude,
+                                               time: Date(), speed: -1, altitude: 0)]
+        var total = 0.0
+        var last = from
+        for ei in edgeChain {
+            let go = Int(edges[ei * 4 + 2]), gc = Int(edges[ei * 4 + 3])
+            for k in 0..<gc {
+                let c = CLLocationCoordinate2D(latitude: Double(geom[(go + k) * 2 + 1]) / 100000,
+                                               longitude: Double(geom[(go + k) * 2]) / 100000)
+                total += CLLocation(latitude: last.latitude, longitude: last.longitude)
+                    .distance(from: CLLocation(latitude: c.latitude, longitude: c.longitude))
+                last = c
+                points.append(TrackPoint(lat: c.latitude, lon: c.longitude,
+                                         time: Date(), speed: -1, altitude: 0))
+            }
+        }
+        points.append(TrackPoint(lat: to.latitude, lon: to.longitude,
+                                 time: Date(), speed: -1, altitude: 0))
+        return SavedRoute(name: "تنقل صحراوي", note: "", createdAt: Date(),
+                          points: points, distanceMeters: total, durationSeconds: 0)
+    }
+}
+
 // MARK: - طبقة دروب السعودية (كل المملكة)
 final class DesertLayerManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
     static let shared = DesertLayerManager()
@@ -1154,18 +1409,18 @@ enum DesertStyle {
             saLayer("sa-wadis", "wadis",
                     dark ? UIColor(red: 0.35, green: 0.65, blue: 0.95, alpha: 0.9)
                          : UIColor(red: 0.10, green: 0.45, blue: 0.85, alpha: 0.9),
-                    [6: 0.7, 9: 1.2, 12: 2.4], dash: [3, 1.5])
+                    [6: 0.6, 9: 1.0, 12: 1.8], dash: [3, 1.5])
             saLayer("sa-tracks-casing", "tracks",
                     dark ? UIColor.black.withAlphaComponent(0.55) : UIColor.white.withAlphaComponent(0.7),
-                    [6: 1.8, 9: 3.0, 12: 5.0])
+                    [6: 3.2, 9: 5.2, 12: 8.5])
             saLayer("sa-tracks", "tracks",
-                    dark ? UIColor(red: 0.95, green: 0.65, blue: 0.30, alpha: 1)
-                         : UIColor(red: 0.62, green: 0.34, blue: 0.08, alpha: 1),
-                    [6: 1.1, 9: 2.0, 12: 3.4], dash: [2.5, 1.2])
+                    dark ? UIColor(red: 1.0, green: 0.75, blue: 0.25, alpha: 1)
+                         : UIColor(red: 0.55, green: 0.16, blue: 0.02, alpha: 1),
+                    [6: 2.0, 9: 3.4, 12: 5.6])
             saLayer("sa-unpaved", "unpaved",
                     dark ? UIColor(red: 1.0, green: 0.72, blue: 0.35, alpha: 1)
                          : UIColor(red: 0.85, green: 0.45, blue: 0.10, alpha: 1),
-                    [6: 1.0, 9: 1.8, 12: 3.2])
+                    [6: 1.8, 9: 3.0, 12: 5.0])
         }
 
         // أسماء الهجر والأماكن الصغيرة من زوم أبعد وبحجم أكبر
@@ -1199,6 +1454,7 @@ struct OfflineMapRepresentable: UIViewRepresentable {
     var centerRequest: (coordinate: CLLocationCoordinate2D, token: UUID)?
     var boundsRequest: (sw: CLLocationCoordinate2D, ne: CLLocationCoordinate2D, token: UUID)?
     var onUserPan: () -> Void
+    var onTap: (CLLocationCoordinate2D) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(onUserPan: onUserPan, desertStyle: desertStyle, darkMode: darkMode) }
 
@@ -1212,11 +1468,16 @@ struct OfflineMapRepresentable: UIViewRepresentable {
                                          action: #selector(Coordinator.panned(_:)))
         pan.delegate = context.coordinator
         map.addGestureRecognizer(pan)
+        let tap = UITapGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.tapped(_:)))
+        tap.delegate = context.coordinator
+        map.addGestureRecognizer(tap)
         return map
     }
 
     func updateUIView(_ map: MLNMapView, context: Context) {
         context.coordinator.onUserPan = onUserPan
+        context.coordinator.onTap = onTap
         context.coordinator.desertStyle = desertStyle
         context.coordinator.darkMode = darkMode
         let wantedStyle = OfflineStyle.url(darkMode: darkMode)
@@ -1330,6 +1591,11 @@ struct OfflineMapRepresentable: UIViewRepresentable {
 
     final class Coordinator: NSObject, MLNMapViewDelegate, UIGestureRecognizerDelegate {
         var onUserPan: () -> Void
+        var onTap: (CLLocationCoordinate2D) -> Void = { _ in }
+        @objc func tapped(_ g: UITapGestureRecognizer) {
+            guard let map = g.view as? MLNMapView else { return }
+            onTap(map.convert(g.location(in: map), toCoordinateFrom: map))
+        }
         var desertStyle: Bool
         var darkMode: Bool
         var lastCenterToken: UUID? = nil
@@ -1464,17 +1730,19 @@ struct MapScreen: View {
     @AppStorage("appearanceMode") private var appearanceMode = "light"
     @AppStorage("desertStyle") private var desertStyle = true
     @ObservedObject private var offline = OfflineManager.shared
+    @ObservedObject private var router = DesertRouter.shared
     @State private var sheet: MapSheet? = nil
     @State private var showDiscardConfirm = false
 
     enum MapSheet: Identifiable {
-        case saveRoute, savePlace, markerPicker, saveRegion
+        case saveRoute, savePlace, markerPicker, saveRegion, desertNav
         var id: Int {
             switch self {
             case .saveRoute: return 0
             case .savePlace: return 1
             case .markerPicker: return 2
             case .saveRegion: return 3
+            case .desertNav: return 4
             }
         }
     }
@@ -1557,7 +1825,13 @@ struct MapScreen: View {
                         followCoordinate: tracker.followMe ? tracker.location?.coordinate : nil,
                         centerRequest: store.centerRequest,
                         boundsRequest: store.boundsRequest,
-                        onUserPan: { if tracker.followMe { tracker.followMe = false } }
+                        onUserPan: { if tracker.followMe { tracker.followMe = false } },
+                        onTap: { c in
+                            if store.pickingDestination {
+                                store.pickingDestination = false
+                                store.destinationRequest = (c, UUID())
+                            }
+                        }
                     )
                 } else {
                     MapViewRepresentable(
@@ -1566,7 +1840,13 @@ struct MapScreen: View {
                         annotations: annotations,
                         followCoordinate: tracker.followMe ? tracker.location?.coordinate : nil,
                         centerRequest: store.centerRequest,
-                        onUserPan: { if tracker.followMe { tracker.followMe = false } }
+                        onUserPan: { if tracker.followMe { tracker.followMe = false } },
+                        onTap: { c in
+                            if store.pickingDestination {
+                                store.pickingDestination = false
+                                store.destinationRequest = (c, UUID())
+                            }
+                        }
                     )
                 }
             }
@@ -1581,6 +1861,26 @@ struct MapScreen: View {
                 if mapEngine == .apple && !offline.isOnline {
                     noNetBanner
                 }
+                if store.pickingDestination {
+                    HStack(spacing: 10) {
+                        Image(systemName: "mappin.circle.fill").font(.title2).foregroundColor(.orange)
+                        Text("المس وجهتك على الخريطة").font(.headline)
+                        Spacer()
+                        Button("إلغاء") { store.pickingDestination = false }
+                            .font(.subheadline.bold())
+                    }
+                    .padding(12)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
+                if router.busy || router.statusText != nil {
+                    HStack(spacing: 10) {
+                        if router.busy { ProgressView() }
+                        Text(router.statusText ?? "").font(.subheadline)
+                        Spacer()
+                    }
+                    .padding(12)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
                 Spacer()
                 sideButtons
                 bottomPanel
@@ -1588,12 +1888,20 @@ struct MapScreen: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
         }
+        .onChange(of: store.destinationRequest?.token) { _ in
+            guard let dest = store.destinationRequest?.coordinate,
+                  let from = tracker.location?.coordinate else { return }
+            router.route(from: from, to: dest) { route in
+                if let route { store.previewRoute = route }
+            }
+        }
         .sheet(item: $sheet) { s in
             switch s {
             case .saveRoute: SaveRouteSheet { sheet = nil }
             case .savePlace: SavePlaceSheet(place: nil) { sheet = nil }
             case .markerPicker: MarkerPickerSheet { sheet = nil }
             case .saveRegion: SaveRegionSheet { sheet = nil }
+            case .desertNav: DesertNavSheet { sheet = nil }
             }
         }
     }
@@ -1793,6 +2101,12 @@ struct MapScreen: View {
                 .background(Color.teal, in: RoundedRectangle(cornerRadius: 14))
                 .foregroundColor(.white)
             }
+            Button { sheet = .desertNav } label: {
+                Label("تنقل صحراوي لوجهة", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+            }
+            .background(Color.brown, in: RoundedRectangle(cornerRadius: 14))
+            .foregroundColor(.white)
             if let loc = tracker.location {
                 Text("دقة GPS: \(Int(loc.horizontalAccuracy.rounded())) م • السرعة \(Fmt.speedKmh(loc.speed))")
                     .font(.caption).foregroundColor(.secondary)
@@ -1890,6 +2204,89 @@ struct MapScreen: View {
 }
 
 // MARK: - أوراق الحفظ والاختيار
+
+struct DesertNavSheet: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var tracker: Tracker
+    @ObservedObject var graph = DesertGraphManager.shared
+    @ObservedObject var offline = OfflineManager.shared
+    var onDone: () -> Void
+    @State private var coordsText = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !graph.installed {
+                    Section("شبكة التنقل الصحراوي") {
+                        Text("يحتاج التنقل الصحراوي تنزيل شبكة طرق ودروب السعودية مرة واحدة (نحو 43 ميغابايت)، وبعدها يحسب الطريق عبر الدروب والطرق غير المعبدة بدون نت.")
+                            .font(.subheadline).foregroundColor(.secondary)
+                        if let p = graph.progress {
+                            ProgressView(value: p).tint(.orange)
+                            Text("جارٍ التنزيل… \(Int(p * 100))٪").font(.caption).foregroundColor(.secondary)
+                            Button("إلغاء التنزيل") { graph.cancel() }
+                        } else {
+                            Button { graph.download() } label: {
+                                Label("تنزيل شبكة التنقل", systemImage: "arrow.down.circle.fill").font(.headline)
+                            }
+                            .disabled(!offline.isOnline)
+                            if !offline.isOnline {
+                                Text("يحتاج التنزيل اتصالاً مرة واحدة.").font(.caption).foregroundColor(.red)
+                            }
+                        }
+                        if let err = graph.errorText {
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundColor(.red).font(.subheadline)
+                        }
+                    }
+                } else {
+                    Section("اختر وجهتك") {
+                        Button {
+                            onDone()
+                            store.pickingDestination = true
+                        } label: {
+                            Label("المس نقطة على الخريطة", systemImage: "mappin.and.ellipse").font(.headline)
+                        }
+                        if store.places.isEmpty {
+                            Text("لا أماكن محفوظة بعد.").foregroundColor(.secondary)
+                        }
+                        ForEach(store.places) { place in
+                            Button {
+                                onDone()
+                                store.destinationRequest = (place.coordinate, UUID())
+                            } label: {
+                                Label(place.name, systemImage: place.icon)
+                            }
+                        }
+                    }
+                    Section("أو الصق إحداثيات الوجهة") {
+                        TextField("مثال: 24.7136, 46.6753", text: $coordsText)
+                            .keyboardType(.numbersAndPunctuation)
+                        Button("احسب الطريق للإحداثيات") {
+                            let parts = coordsText.split(whereSeparator: { $0 == "," || $0 == " " })
+                                .compactMap { Double($0) }
+                            if parts.count >= 2 {
+                                onDone()
+                                store.destinationRequest = (
+                                    CLLocationCoordinate2D(latitude: parts[0], longitude: parts[1]), UUID())
+                            }
+                        }
+                        .disabled(coordsText.isEmpty)
+                    }
+                    Section {
+                        Text("يُحسب الطريق من موقعك الحالي مفضّلاً الطرق المعبدة ثم غير المعبدة ثم الدروب، ويظهر خطه على الخريطة؛ اضغط «اتبع المسار» لبدء الإرشاد وإنذار الخروج عنه. الدروب في البيانات قد تكون مغلقة أو متغيرة على الأرض، فلا تعتمد عليها وحدها.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("تنقل صحراوي")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("إغلاق") { onDone() } }
+            }
+        }
+        .presentationDetents([.large])
+    }
+}
+
 
 struct SaveRouteSheet: View {
     @EnvironmentObject var store: Store
@@ -2446,6 +2843,7 @@ struct OfflineMapsScreen: View {
     @EnvironmentObject var store: Store
     @ObservedObject var offline = OfflineManager.shared
     @ObservedObject var desertLayer = DesertLayerManager.shared
+    @ObservedObject var graph = DesertGraphManager.shared
     @State private var showSave = false
     @State private var deleteTarget: OfflineRegionGroup? = nil
 
@@ -2503,6 +2901,34 @@ struct OfflineMapsScreen: View {
                         }
                     }
                     if let err = desertLayer.errorText {
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.red).font(.subheadline)
+                    }
+                }
+
+                Section("شبكة التنقل الصحراوي (كل المملكة)") {
+                    if graph.installed {
+                        Label("مثبتة على الجهاز. من تبويب الخريطة اضغط «تنقل صحراوي لوجهة» واختر وجهتك، فيُحسب الطريق عبر الدروب بدون نت.",
+                              systemImage: "checkmark.circle.fill")
+                            .foregroundColor(.green).font(.subheadline)
+                        Button(role: .destructive) { graph.delete() } label: {
+                            Label("حذف شبكة التنقل", systemImage: "trash")
+                        }
+                    } else if let p = graph.progress {
+                        ProgressView(value: p).tint(.orange)
+                        Text("جارٍ تنزيل شبكة التنقل… \(Int(p * 100))٪")
+                            .font(.caption).foregroundColor(.secondary)
+                        Button("إلغاء التنزيل") { graph.cancel() }
+                    } else {
+                        Text("شبكة طرق ودروب السعودية (نحو 43 ميغابايت) لحساب طريق لوجهتك عبر الدروب والطرق غير المعبدة بدون نت.")
+                            .font(.subheadline).foregroundColor(.secondary)
+                        Button { graph.download() } label: {
+                            Label("تنزيل شبكة التنقل الصحراوي", systemImage: "arrow.down.circle.fill")
+                                .font(.headline)
+                        }
+                        .disabled(!offline.isOnline)
+                    }
+                    if let err = graph.errorText {
                         Label(err, systemImage: "exclamationmark.triangle.fill")
                             .foregroundColor(.red).font(.subheadline)
                     }
