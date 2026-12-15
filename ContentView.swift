@@ -670,16 +670,16 @@ struct MapViewRepresentable: UIViewRepresentable {
                         && abs(p.longitude - last.longitude) < 0.0000001
                 }()
                 if line.pointCount != spec.coordinates.count || !lastSame {
-                    map.removeOverlay(line)
-                    map.addOverlay(makeLine(spec))
+                    map.remove(line)
+                    map.add(makeLine(spec))
                 }
             } else {
-                map.removeOverlay(line)
+                map.remove(line)
             }
         }
         let existingIDs = Set(map.overlays.compactMap { ($0 as? RoutePolyline)?.specID })
         for spec in overlays where !existingIDs.contains(spec.id) && spec.coordinates.count >= 2 {
-            map.addOverlay(makeLine(spec))
+            map.add(makeLine(spec))
         }
 
         // العلامات: مزامنة بالمعرّف
@@ -1005,16 +1005,16 @@ struct OfflineMapRepresentable: UIViewRepresentable {
                         && abs(p.longitude - last.longitude) < 0.0000001
                 }()
                 if line.coordCount != spec.coordinates.count || !lastSame {
-                    map.removeOverlay(line)
-                    map.addOverlay(makeLine(spec))
+                    map.remove(line)
+                    map.add(makeLine(spec))
                 }
             } else {
-                map.removeOverlay(line)
+                map.remove(line)
             }
         }
         let lineIDs = Set(existingLines.map { $0.specID })
         for spec in overlays where !lineIDs.contains(spec.id) && spec.coordinates.count >= 2 {
-            map.addOverlay(makeLine(spec))
+            map.add(makeLine(spec))
         }
 
         // العلامات: مزامنة بالمعرّف
