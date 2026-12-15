@@ -951,6 +951,133 @@ final class OfflineManager: ObservableObject {
     }
 }
 
+
+// MARK: - النمط الصحراوي لخريطة بدون نت
+// طبقات تُضاف فوق نمط OpenFreeMap لإبراز الدروب والأودية والرمال والقمم ومصادر المياه
+// من نفس بيانات OpenStreetMap، فتعمل داخل المناطق المحفوظة بدون إنترنت.
+enum DesertStyle {
+    static let layerIDs = ["desert-sand", "desert-rock", "desert-wadi", "desert-track-casing",
+                           "desert-track", "desert-unpaved", "desert-peak", "desert-water-poi"]
+
+    static func remove(from style: MLNStyle) {
+        for id in layerIDs {
+            if let layer = style.layer(withIdentifier: id) { style.removeLayer(layer) }
+        }
+    }
+
+    static func apply(to style: MLNStyle, dark: Bool) {
+        remove(from: style)
+        guard let source = style.source(withIdentifier: "openmaptiles") else { return }
+        let anchor = style.layer(withIdentifier: "label_other")
+        func insert(_ layer: MLNStyleLayer) {
+            if let anchor { style.insertLayer(layer, below: anchor) } else { style.addLayer(layer) }
+        }
+        func expr(_ value: Any) -> NSExpression { NSExpression(forConstantValue: value) }
+        func width(_ stops: [NSNumber: NSNumber]) -> NSExpression {
+            NSExpression(format: "mgl_interpolate:withCurveType:parameters:stops:($zoomLevel, 'linear', nil, %@)", stops)
+        }
+
+        // الرمال والصخور/السباخ بألوان أوضح
+        let sand = MLNFillStyleLayer(identifier: "desert-sand", source: source)
+        sand.sourceLayerIdentifier = "landcover"
+        sand.predicate = NSPredicate(format: "%K == %@", "class", "sand")
+        sand.fillColor = expr(dark ? UIColor(red: 0.45, green: 0.36, blue: 0.18, alpha: 1)
+                                   : UIColor(red: 0.96, green: 0.85, blue: 0.55, alpha: 1))
+        sand.fillOpacity = expr(0.85)
+        insert(sand)
+
+        let rock = MLNFillStyleLayer(identifier: "desert-rock", source: source)
+        rock.sourceLayerIdentifier = "landcover"
+        rock.predicate = NSPredicate(format: "%K IN %@", "class", ["rock", "wetland"])
+        rock.fillColor = expr(dark ? UIColor(red: 0.35, green: 0.33, blue: 0.30, alpha: 1)
+                                   : UIColor(red: 0.78, green: 0.74, blue: 0.68, alpha: 1))
+        rock.fillOpacity = expr(0.8)
+        insert(rock)
+
+        // الأودية والمجاري الموسمية بخط أزرق متقطع واضح من بعيد
+        let wadi = MLNLineStyleLayer(identifier: "desert-wadi", source: source)
+        wadi.sourceLayerIdentifier = "waterway"
+        wadi.minimumZoomLevel = 9
+        wadi.lineColor = expr(dark ? UIColor(red: 0.35, green: 0.65, blue: 0.95, alpha: 1)
+                                   : UIColor(red: 0.10, green: 0.45, blue: 0.85, alpha: 1))
+        wadi.lineWidth = width([9: 1.2, 12: 2.2, 15: 4])
+        wadi.lineDashPattern = expr([3, 1.5])
+        wadi.lineCap = expr("round")
+        insert(wadi)
+
+        // الدروب البرية: حدّ فاتح ثم خط بني متقطع عريض يظهر من زوم بعيد
+        let casing = MLNLineStyleLayer(identifier: "desert-track-casing", source: source)
+        casing.sourceLayerIdentifier = "transportation"
+        casing.predicate = NSPredicate(format: "%K IN %@", "class", ["track", "path"])
+        casing.minimumZoomLevel = 9
+        casing.lineColor = expr(dark ? UIColor.black.withAlphaComponent(0.55)
+                                     : UIColor.white.withAlphaComponent(0.75))
+        casing.lineWidth = width([9: 2.6, 12: 4.2, 15: 7])
+        casing.lineCap = expr("round")
+        casing.lineJoin = expr("round")
+        insert(casing)
+
+        let track = MLNLineStyleLayer(identifier: "desert-track", source: source)
+        track.sourceLayerIdentifier = "transportation"
+        track.predicate = NSPredicate(format: "%K IN %@", "class", ["track", "path"])
+        track.minimumZoomLevel = 9
+        track.lineColor = expr(dark ? UIColor(red: 0.95, green: 0.65, blue: 0.30, alpha: 1)
+                                    : UIColor(red: 0.62, green: 0.34, blue: 0.08, alpha: 1))
+        track.lineWidth = width([9: 1.6, 12: 2.6, 15: 4.5])
+        track.lineDashPattern = expr([2.5, 1.2])
+        track.lineCap = expr("round")
+        track.lineJoin = expr("round")
+        insert(track)
+
+        // الطرق غير المعبدة الأكبر بخط برتقالي
+        let unpaved = MLNLineStyleLayer(identifier: "desert-unpaved", source: source)
+        unpaved.sourceLayerIdentifier = "transportation"
+        unpaved.predicate = NSPredicate(format: "%K == %@ AND NOT (%K IN %@)",
+                                        "surface", "unpaved", "class", ["track", "path"])
+        unpaved.minimumZoomLevel = 10
+        unpaved.lineColor = expr(dark ? UIColor(red: 1.0, green: 0.72, blue: 0.35, alpha: 1)
+                                      : UIColor(red: 0.85, green: 0.45, blue: 0.10, alpha: 1))
+        unpaved.lineWidth = width([10: 1.8, 13: 3, 16: 5])
+        unpaved.lineCap = expr("round")
+        insert(unpaved)
+
+        // أسماء القمم والجبال
+        let peak = MLNSymbolStyleLayer(identifier: "desert-peak", source: source)
+        peak.sourceLayerIdentifier = "mountain_peak"
+        peak.minimumZoomLevel = 10
+        peak.text = NSExpression(format: "CAST(name, 'NSString')")
+        peak.textFontNames = expr(["Noto Sans Bold"])
+        peak.textFontSize = width([10: 11, 14: 14])
+        peak.textColor = expr(dark ? UIColor(red: 0.95, green: 0.85, blue: 0.65, alpha: 1)
+                                   : UIColor(red: 0.45, green: 0.28, blue: 0.10, alpha: 1))
+        peak.textHaloColor = expr(dark ? UIColor.black : UIColor.white)
+        peak.textHaloWidth = expr(1.2)
+        peak.textAllowsOverlap = expr(false)
+        insert(peak)
+
+        // مصادر المياه: عيون وآبار وموارد
+        let water = MLNSymbolStyleLayer(identifier: "desert-water-poi", source: source)
+        water.sourceLayerIdentifier = "poi"
+        water.predicate = NSPredicate(format: "%K IN %@", "subclass",
+                                      ["spring", "water_well", "watering_place", "drinking_water"])
+        water.minimumZoomLevel = 11
+        water.text = NSExpression(format: "CAST(name, 'NSString')")
+        water.textFontNames = expr(["Noto Sans Bold"])
+        water.textFontSize = expr(12)
+        water.textColor = expr(dark ? UIColor(red: 0.45, green: 0.80, blue: 1.0, alpha: 1)
+                                    : UIColor(red: 0.0, green: 0.40, blue: 0.80, alpha: 1))
+        water.textHaloColor = expr(dark ? UIColor.black : UIColor.white)
+        water.textHaloWidth = expr(1.2)
+        insert(water)
+
+        // أسماء الهجر والأماكن الصغيرة من زوم أبعد وبحجم أكبر
+        if let labels = style.layer(withIdentifier: "label_other") as? MLNSymbolStyleLayer {
+            labels.minimumZoomLevel = 7
+            labels.textFontSize = width([7: 11, 12: 13, 15: 15])
+        }
+    }
+}
+
 // MARK: - خريطة MapLibre (بدون نت)
 
 final class MLNRouteLine: MLNPolyline {
@@ -967,6 +1094,7 @@ final class MLNMapPin: MLNPointAnnotation {
 
 struct OfflineMapRepresentable: UIViewRepresentable {
     var darkMode: Bool
+    var desertStyle: Bool
     var overlays: [OverlaySpec]
     var annotations: [AnnotationSpec]
     var followCoordinate: CLLocationCoordinate2D?
@@ -974,7 +1102,7 @@ struct OfflineMapRepresentable: UIViewRepresentable {
     var boundsRequest: (sw: CLLocationCoordinate2D, ne: CLLocationCoordinate2D, token: UUID)?
     var onUserPan: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onUserPan: onUserPan) }
+    func makeCoordinator() -> Coordinator { Coordinator(onUserPan: onUserPan, desertStyle: desertStyle, darkMode: darkMode) }
 
     func makeUIView(context: Context) -> MLNMapView {
         let map = MLNMapView(frame: .zero, styleURL: OfflineStyle.url(darkMode: darkMode))
@@ -991,8 +1119,18 @@ struct OfflineMapRepresentable: UIViewRepresentable {
 
     func updateUIView(_ map: MLNMapView, context: Context) {
         context.coordinator.onUserPan = onUserPan
+        context.coordinator.desertStyle = desertStyle
+        context.coordinator.darkMode = darkMode
         let wantedStyle = OfflineStyle.url(darkMode: darkMode)
         if map.styleURL != wantedStyle { map.styleURL = wantedStyle }
+        if let style = map.style {
+            let applied = style.layer(withIdentifier: "desert-track") != nil
+            if desertStyle && !applied {
+                DesertStyle.apply(to: style, dark: darkMode)
+            } else if !desertStyle && applied {
+                DesertStyle.remove(from: style)
+            }
+        }
 
         // الخطوط: مزامنة بالمعرّف
         let wantedLines = Dictionary(uniqueKeysWithValues: overlays.map { ($0.id, $0) })
@@ -1094,9 +1232,19 @@ struct OfflineMapRepresentable: UIViewRepresentable {
 
     final class Coordinator: NSObject, MLNMapViewDelegate, UIGestureRecognizerDelegate {
         var onUserPan: () -> Void
+        var desertStyle: Bool
+        var darkMode: Bool
         var lastCenterToken: UUID? = nil
         var lastBoundsToken: UUID? = nil
-        init(onUserPan: @escaping () -> Void) { self.onUserPan = onUserPan }
+        init(onUserPan: @escaping () -> Void, desertStyle: Bool, darkMode: Bool) {
+            self.onUserPan = onUserPan
+            self.desertStyle = desertStyle
+            self.darkMode = darkMode
+        }
+
+        func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+            if desertStyle { DesertStyle.apply(to: style, dark: darkMode) }
+        }
 
         @objc func panned(_ g: UIPanGestureRecognizer) {
             if g.state == .began { onUserPan() }
@@ -1216,6 +1364,7 @@ struct MapScreen: View {
     @AppStorage("mapKind") private var mapKindRaw = MapKind.hybrid.rawValue
     @AppStorage("mapEngine") private var mapEngineRaw = MapEngine.apple.rawValue
     @AppStorage("appearanceMode") private var appearanceMode = "light"
+    @AppStorage("desertStyle") private var desertStyle = true
     @ObservedObject private var offline = OfflineManager.shared
     @State private var sheet: MapSheet? = nil
     @State private var showDiscardConfirm = false
@@ -1304,6 +1453,7 @@ struct MapScreen: View {
                 if mapEngine == .offline {
                     OfflineMapRepresentable(
                         darkMode: appearanceMode == "dark",
+                        desertStyle: desertStyle,
                         overlays: overlays,
                         annotations: annotations,
                         followCoordinate: tracker.followMe ? tracker.location?.coordinate : nil,
@@ -1365,6 +1515,17 @@ struct MapScreen: View {
             .pickerStyle(.segmented)
             .frame(width: 150)
             .background(.ultraThinMaterial, in: Capsule())
+            if mapEngine == .offline {
+                Button {
+                    desertStyle.toggle()
+                } label: {
+                    Image(systemName: desertStyle ? "mountain.2.fill" : "mountain.2")
+                        .font(.title3).padding(9)
+                        .foregroundColor(desertStyle ? .orange : .primary)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .accessibilityLabel("النمط الصحراوي")
+            }
             if mapEngine == .apple {
             Menu {
                 ForEach(MapKind.allCases) { kind in
@@ -2294,6 +2455,7 @@ struct SettingsScreen: View {
     @AppStorage("markerStyle") private var markerStyleRaw = MarkerStyle.arrow.rawValue
     @AppStorage("mapKind") private var mapKindRaw = MapKind.hybrid.rawValue
     @AppStorage("mapEngine") private var mapEngineRaw = MapEngine.apple.rawValue
+    @AppStorage("desertStyle") private var desertStyle = true
     @AppStorage("alarmEnabled") private var alarmEnabled = true
     @AppStorage("alarmDistance") private var alarmDistance = 50.0
 
@@ -2342,6 +2504,9 @@ struct SettingsScreen: View {
                             Text(kind.title).tag(kind.rawValue)
                         }
                     }
+                    Toggle("النمط الصحراوي لخريطة بدون نت", isOn: $desertStyle)
+                    Text("يبرز الدروب البرية والأودية والرمال والسباخ وأسماء الجبال والهجر ومصادر المياه في خريطة «بدون نت»، ويعمل داخل المناطق المحفوظة. زر الجبل أعلى الخريطة يبدّله بسرعة.")
+                        .font(.caption).foregroundColor(.secondary)
                     Toggle("الوضع الليلي", isOn: Binding(
                         get: { appearanceMode == "dark" },
                         set: { appearanceMode = $0 ? "dark" : "light" }))
