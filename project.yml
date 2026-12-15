@@ -31,18 +31,47 @@ targets:
       properties:
         CFBundleDisplayName: مساري
         CFBundleShortVersionString: "1.7"
-        CFBundleVersion: "8"
+        CFBundleVersion: "9"
         UILaunchScreen:
           UIColorName: AccentColor
         NSLocationWhenInUseUsageDescription: يحتاج التطبيق إلى موقعك لتسجيل مسار رحلتك على الخريطة وإرشادك للرجوع معه وتنبيهك إذا خرجت عنه.
         NSLocationAlwaysAndWhenInUseUsageDescription: يحتاج التطبيق إلى موقعك في الخلفية أثناء تسجيل المسار أو الرجوع معه حتى لا ينقطع الخط إذا أُغلقت الشاشة، ويتوقف ذلك عند إنهاء التسجيل أو الرجوع.
         UIBackgroundModes:
           - location
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: GPX
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.topografix.gpx]
+          - CFBundleTypeName: KML
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.google.earth.kml]
+          - CFBundleTypeName: KMZ
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.google.earth.kmz]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.topografix.gpx
+            UTTypeDescription: GPX
+            UTTypeConformsTo: [public.xml]
+            UTTypeTagSpecification:
+              public.filename-extension: [gpx]
+          - UTTypeIdentifier: com.google.earth.kml
+            UTTypeDescription: KML
+            UTTypeConformsTo: [public.xml]
+            UTTypeTagSpecification:
+              public.filename-extension: [kml]
+          - UTTypeIdentifier: com.google.earth.kmz
+            UTTypeDescription: KMZ
+            UTTypeConformsTo: [public.zip-archive]
+            UTTypeTagSpecification:
+              public.filename-extension: [kmz]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.routetracker
         MARKETING_VERSION: "1.7"
-        CURRENT_PROJECT_VERSION: "8"
+        CURRENT_PROJECT_VERSION: "9"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: "NO"
