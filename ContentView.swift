@@ -971,10 +971,10 @@ final class OfflineManager: ObservableObject {
 // MARK: - التنقل الصحراوي (شبكة طرق ودروب السعودية)
 final class DesertGraphManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
     static let shared = DesertGraphManager()
-    static let downloadURL = URL(string: "https://github.com/atmnh2010/DuplicateContacts/releases/download/desert-graph-v1/desert-graph2.zz")!
+    static let downloadURL = URL(string: "https://github.com/atmnh2010/DuplicateContacts/releases/download/desert-graph-v2/desert-graph4.zz")!
     static var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("desert-graph2.zz")
+            .appendingPathComponent("desert-graph4.zz")
     }
     @Published var installed = FileManager.default.fileExists(atPath: DesertGraphManager.fileURL.path)
     @Published var progress: Double? = nil
@@ -1022,7 +1022,7 @@ final class DesertRouter: ObservableObject {
     private var grid: [Int64: [Int32]] = [:]
 
     private func decompress(_ data: Data) -> Data? {
-        let capacity = 160_000_000
+        let capacity = 260_000_000
         let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
         defer { dst.deallocate() }
         func attempt(_ src: Data) -> Data? {
@@ -1211,10 +1211,10 @@ final class DesertRouter: ObservableObject {
 // MARK: - طبقة دروب السعودية (كل المملكة)
 final class DesertLayerManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
     static let shared = DesertLayerManager()
-    static let downloadURL = URL(string: "https://github.com/atmnh2010/DuplicateContacts/releases/download/desert-sa-v1/desert-sa.mbtiles")!
+    static let downloadURL = URL(string: "https://github.com/atmnh2010/DuplicateContacts/releases/download/desert-sa-v2/desert-sa2.mbtiles")!
     static var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("desert-sa.mbtiles")
+            .appendingPathComponent("desert-sa2.mbtiles")
     }
     @Published var installed = FileManager.default.fileExists(atPath: DesertLayerManager.fileURL.path)
     @Published var progress: Double? = nil
@@ -1272,13 +1272,16 @@ final class DesertLayerManager: NSObject, ObservableObject, URLSessionDownloadDe
 enum DesertStyle {
     static let layerIDs = ["desert-sand", "desert-rock", "desert-wadi", "desert-track-casing",
                            "desert-track", "desert-unpaved", "desert-peak", "desert-water-poi",
-                           "sa-wadis", "sa-tracks-casing", "sa-tracks", "sa-unpaved"]
+                           "sa-wadis", "sa-tracks-casing", "sa-tracks", "sa-unpaved",
+                           "sa-satellite", "sa-track-names", "sa-wadi-names",
+                           "sa-erg-names", "sa-place-names", "sa-water-names"]
 
     static func remove(from style: MLNStyle) {
         for id in layerIDs {
             if let layer = style.layer(withIdentifier: id) { style.removeLayer(layer) }
         }
         if let src = style.source(withIdentifier: "desert-sa") { style.removeSource(src) }
+        if let src = style.source(withIdentifier: "sa-sat") { style.removeSource(src) }
     }
 
     static func apply(to style: MLNStyle, dark: Bool) {
@@ -1421,6 +1424,60 @@ enum DesertStyle {
                     dark ? UIColor(red: 1.0, green: 0.72, blue: 0.35, alpha: 1)
                          : UIColor(red: 0.85, green: 0.45, blue: 0.10, alpha: 1),
                     [6: 1.8, 9: 3.0, 12: 5.0])
+
+            // أسماء الدروب والأودية على خطوطها، والعروق والأماكن والمياه كنقاط
+            func nameLayer(_ id: String, _ kind: String, _ color: UIColor,
+                           _ minZoom: Float, alongLine: Bool) {
+                let layer = MLNSymbolStyleLayer(identifier: id, source: sa)
+                layer.sourceLayerIdentifier = "desert"
+                layer.predicate = NSPredicate(format: "%K == %@ AND name != nil", "kind", kind)
+                layer.minimumZoomLevel = minZoom
+                layer.text = NSExpression(format: "CAST(name, 'NSString')")
+                layer.textFontNames = expr(["Noto Sans Bold"])
+                layer.textFontSize = width([9: 11, 12: 13, 15: 15])
+                layer.textColor = expr(color)
+                layer.textHaloColor = expr(dark ? UIColor.black : UIColor.white)
+                layer.textHaloWidth = expr(1.4)
+                if alongLine {
+                    layer.symbolPlacement = expr("line")
+                    layer.symbolSpacing = expr(220)
+                }
+                insert(layer)
+            }
+            nameLayer("sa-wadi-names", "wadis",
+                      dark ? UIColor(red: 0.55, green: 0.80, blue: 1.0, alpha: 1)
+                           : UIColor(red: 0.05, green: 0.30, blue: 0.75, alpha: 1), 9, alongLine: true)
+            nameLayer("sa-track-names", "tracks",
+                      dark ? UIColor(red: 1.0, green: 0.85, blue: 0.55, alpha: 1)
+                           : UIColor(red: 0.30, green: 0.15, blue: 0.05, alpha: 1), 9, alongLine: true)
+            nameLayer("sa-erg-names", "erg",
+                      dark ? UIColor(red: 1.0, green: 0.75, blue: 0.65, alpha: 1)
+                           : UIColor(red: 0.80, green: 0.35, blue: 0.30, alpha: 1), 8, alongLine: false)
+            nameLayer("sa-water-names", "water",
+                      dark ? UIColor(red: 0.55, green: 0.80, blue: 1.0, alpha: 1)
+                           : UIColor(red: 0.05, green: 0.30, blue: 0.75, alpha: 1), 9, alongLine: false)
+            nameLayer("sa-place-names", "place",
+                      dark ? UIColor.white : UIColor(red: 0.15, green: 0.15, blue: 0.15, alpha: 1),
+                      8, alongLine: false)
+        }
+
+        // قمر صناعي كخلفية تحت الدروب والأسماء (يحتاج نت للبلاطات الجديدة ويُخزَّن مؤقتاً)
+        if style.source(withIdentifier: "sa-sat") == nil {
+            let sat = MLNRasterTileSource(
+                identifier: "sa-sat",
+                tileURLTemplates: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+                options: [.tileSize: 256, .minimumZoomLevel: 1, .maximumZoomLevel: 18,
+                          .attributionInfos: [MLNAttributionInfo(
+                            title: NSAttributedString(string: "Esri World Imagery"),
+                            url: URL(string: "https://www.esri.com"))]])
+            style.addSource(sat)
+            let satLayer = MLNRasterStyleLayer(identifier: "sa-satellite", source: sat)
+            satLayer.rasterOpacity = expr(NSNumber(value: UserDefaults.standard.object(forKey: "satOpacity") as? Double ?? 0.85))
+            if let first = style.layers.first {
+                style.insertLayer(satLayer, below: first)
+            } else {
+                style.addLayer(satLayer)
+            }
         }
 
         // أسماء الهجر والأماكن الصغيرة من زوم أبعد وبحجم أكبر
@@ -1448,6 +1505,7 @@ final class MLNMapPin: MLNPointAnnotation {
 struct OfflineMapRepresentable: UIViewRepresentable {
     var darkMode: Bool
     var desertStyle: Bool
+    var satOpacity: Double = 0.85
     var overlays: [OverlaySpec]
     var annotations: [AnnotationSpec]
     var followCoordinate: CLLocationCoordinate2D?
@@ -1478,6 +1536,9 @@ struct OfflineMapRepresentable: UIViewRepresentable {
     func updateUIView(_ map: MLNMapView, context: Context) {
         context.coordinator.onUserPan = onUserPan
         context.coordinator.onTap = onTap
+        if let layer = map.style?.layer(withIdentifier: "sa-satellite") as? MLNRasterStyleLayer {
+            layer.rasterOpacity = NSExpression(forConstantValue: NSNumber(value: satOpacity))
+        }
         context.coordinator.desertStyle = desertStyle
         context.coordinator.darkMode = darkMode
         let wantedStyle = OfflineStyle.url(darkMode: darkMode)
@@ -1729,6 +1790,7 @@ struct MapScreen: View {
     @AppStorage("mapEngine") private var mapEngineRaw = MapEngine.apple.rawValue
     @AppStorage("appearanceMode") private var appearanceMode = "light"
     @AppStorage("desertStyle") private var desertStyle = true
+    @AppStorage("satOpacity") private var satOpacity = 0.85
     @ObservedObject private var offline = OfflineManager.shared
     @ObservedObject private var router = DesertRouter.shared
     @State private var sheet: MapSheet? = nil
@@ -1820,6 +1882,7 @@ struct MapScreen: View {
                     OfflineMapRepresentable(
                         darkMode: appearanceMode == "dark",
                         desertStyle: desertStyle,
+                        satOpacity: satOpacity,
                         overlays: overlays,
                         annotations: annotations,
                         followCoordinate: tracker.followMe ? tracker.location?.coordinate : nil,
@@ -1827,7 +1890,16 @@ struct MapScreen: View {
                         boundsRequest: store.boundsRequest,
                         onUserPan: { if tracker.followMe { tracker.followMe = false } },
                         onTap: { c in
-                            if store.pickingDestination {
+                            if mapEngine == .offline && desertStyle {
+                    HStack(spacing: 8) {
+                        Image(systemName: "globe.asia.australia.fill").foregroundColor(.orange)
+                        Text("القمر الصناعي").font(.caption.bold())
+                        Slider(value: $satOpacity, in: 0...1).tint(.orange)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+                if store.pickingDestination {
                                 store.pickingDestination = false
                                 store.destinationRequest = (c, UUID())
                             }
@@ -2218,7 +2290,7 @@ struct DesertNavSheet: View {
             Form {
                 if !graph.installed {
                     Section("شبكة التنقل الصحراوي") {
-                        Text("يحتاج التنقل الصحراوي تنزيل شبكة طرق ودروب السعودية مرة واحدة (نحو 43 ميغابايت)، وبعدها يحسب الطريق عبر الدروب والطرق غير المعبدة بدون نت.")
+                        Text("يحتاج التنقل الصحراوي تنزيل شبكة طرق ودروب السعودية مرة واحدة (نحو 68 ميغابايت)، وبعدها يحسب الطريق عبر الدروب والطرق غير المعبدة بدون نت.")
                             .font(.subheadline).foregroundColor(.secondary)
                         if let p = graph.progress {
                             ProgressView(value: p).tint(.orange)
@@ -2889,7 +2961,7 @@ struct OfflineMapsScreen: View {
                             .font(.caption).foregroundColor(.secondary)
                         Button("إلغاء التنزيل") { desertLayer.cancel() }
                     } else {
-                        Text("طبقة واحدة لكل السعودية (نحو 39 ميغابايت) فيها كل الدروب البرية والمسارات والطرق غير المعبدة والأودية من بيانات الخريطة المفتوحة، تظهر من زوم بعيد وتعمل بدون نت بعد تنزيلها مرة واحدة.")
+                        Text("طبقة واحدة لكل السعودية (نحو 45 ميغابايت) فيها كل الدروب البرية والمسارات والطرق غير المعبدة والأودية من بيانات الخريطة المفتوحة، تظهر من زوم بعيد وتعمل بدون نت بعد تنزيلها مرة واحدة.")
                             .font(.subheadline).foregroundColor(.secondary)
                         Button { desertLayer.download() } label: {
                             Label("تنزيل طبقة دروب السعودية", systemImage: "arrow.down.circle.fill")
@@ -2920,7 +2992,7 @@ struct OfflineMapsScreen: View {
                             .font(.caption).foregroundColor(.secondary)
                         Button("إلغاء التنزيل") { graph.cancel() }
                     } else {
-                        Text("شبكة طرق ودروب السعودية (نحو 43 ميغابايت) لحساب طريق لوجهتك عبر الدروب والطرق غير المعبدة بدون نت.")
+                        Text("شبكة طرق ودروب السعودية (نحو 68 ميغابايت) لحساب طريق لوجهتك عبر الدروب والطرق غير المعبدة بدون نت.")
                             .font(.subheadline).foregroundColor(.secondary)
                         Button { graph.download() } label: {
                             Label("تنزيل شبكة التنقل الصحراوي", systemImage: "arrow.down.circle.fill")
@@ -3012,6 +3084,7 @@ struct SettingsScreen: View {
     @AppStorage("mapKind") private var mapKindRaw = MapKind.hybrid.rawValue
     @AppStorage("mapEngine") private var mapEngineRaw = MapEngine.apple.rawValue
     @AppStorage("desertStyle") private var desertStyle = true
+    @AppStorage("satOpacity") private var satOpacity = 0.85
     @AppStorage("alarmEnabled") private var alarmEnabled = true
     @AppStorage("alarmDistance") private var alarmDistance = 50.0
 
