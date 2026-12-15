@@ -1790,6 +1790,17 @@ struct ContentView: View {
             tracker.requestPermission()
             tracker.startUpdates()
         }
+        .onOpenURL { url in
+            let imported = TrackImport.importFile(from: url)
+            imported.routes.forEach { store.addRoute($0) }
+            imported.places.forEach { store.addPlace($0) }
+            if let first = imported.routes.first {
+                store.previewRoute = first
+                store.selectedTab = 0
+            } else if let place = imported.places.first {
+                store.showOnMap(coordinate: place.coordinate)
+            }
+        }
     }
 }
 
@@ -2649,6 +2660,169 @@ enum GPX {
     }
 }
 
+
+// MARK: - استيراد GPX وKML وKMZ
+enum TrackImport {
+    struct Result { var routes: [SavedRoute] = []; var places: [SavedPlace] = [] }
+
+    static func importFile(from url: URL) -> Result {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let ext = url.pathExtension.lowercased()
+        var text: String? = nil
+        if ext == "kmz", let data = try? Data(contentsOf: url) {
+            text = unzipFirstKML(data)
+        } else {
+            text = try? String(contentsOf: url, encoding: .utf8)
+                ?? (try? Data(contentsOf: url)).flatMap { String(data: $0, encoding: .isoLatin1) }
+        }
+        guard let text else { return Result() }
+        let base = url.deletingPathExtension().lastPathComponent
+        if text.contains("<kml") || ext == "kml" || ext == "kmz" {
+            return parseKML(text, baseName: base)
+        }
+        return parseGPX(text, baseName: base)
+    }
+
+    private static func makeRoute(name: String, pts: [(Double, Double)], note: String) -> SavedRoute? {
+        guard pts.count >= 2 else { return nil }
+        let points = pts.map { TrackPoint(lat: $0.0, lon: $0.1, time: Date(), speed: -1, altitude: 0) }
+        var dist = 0.0
+        for i in 1..<points.count { dist += points[i].location.distance(from: points[i - 1].location) }
+        return SavedRoute(name: name.isEmpty ? "مسار مستورد" : name, note: note, createdAt: Date(),
+                          points: points, distanceMeters: dist, durationSeconds: 0)
+    }
+    private static func matches(_ pattern: String, _ text: String) -> [[String]] {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators])
+        else { return [] }
+        let ns = text as NSString
+        return re.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { m in
+            (0..<m.numberOfRanges).map { i in
+                m.range(at: i).location == NSNotFound ? "" : ns.substring(with: m.range(at: i))
+            }
+        }
+    }
+    private static func cleanName(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func parseGPX(_ text: String, baseName: String) -> Result {
+        var result = Result()
+        // مسارات وخطوط
+        for block in matches("<(trk|rte)>(.*?)</\\1>", text) {
+            let body = block[2]
+            let name = matches("<name>(.*?)</name>", body).first.map { cleanName($0[1]) } ?? baseName
+            var pts: [(Double, Double)] = []
+            for m in matches("lat=\"([\\-0-9.]+)\"\\s+lon=\"([\\-0-9.]+)\"", body) {
+                if let lat = Double(m[1]), let lon = Double(m[2]) { pts.append((lat, lon)) }
+            }
+            if pts.isEmpty {
+                for m in matches("lon=\"([\\-0-9.]+)\"\\s+lat=\"([\\-0-9.]+)\"", body) {
+                    if let lon = Double(m[1]), let lat = Double(m[2]) { pts.append((lat, lon)) }
+                }
+            }
+            if let r = makeRoute(name: name, pts: pts, note: "مستورد من GPX") { result.routes.append(r) }
+        }
+        // نقاط اهتمام
+        for block in matches("<wpt\\s+lat=\"([\\-0-9.]+)\"\\s+lon=\"([\\-0-9.]+)\"[^>]*>(.*?)</wpt>", text) {
+            guard let lat = Double(block[1]), let lon = Double(block[2]) else { continue }
+            let name = matches("<name>(.*?)</name>", block[3]).first.map { cleanName($0[1]) } ?? "نقطة مستوردة"
+            result.places.append(SavedPlace(name: name, note: "مستوردة من GPX", lat: lat, lon: lon,
+                                            icon: "mappin", colorName: "orange", createdAt: Date()))
+        }
+        if result.routes.isEmpty && result.places.isEmpty {
+            var pts: [(Double, Double)] = []
+            for m in matches("lat=\"([\\-0-9.]+)\"\\s+lon=\"([\\-0-9.]+)\"", text) {
+                if let lat = Double(m[1]), let lon = Double(m[2]) { pts.append((lat, lon)) }
+            }
+            if let r = makeRoute(name: baseName, pts: pts, note: "مستورد من GPX") { result.routes.append(r) }
+        }
+        return result
+    }
+
+    static func parseKML(_ text: String, baseName: String) -> Result {
+        var result = Result()
+        func coords(_ raw: String) -> [(Double, Double)] {
+            raw.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r" })
+                .compactMap { token in
+                    let parts = token.split(separator: ",")
+                    guard parts.count >= 2, let lon = Double(parts[0]), let lat = Double(parts[1])
+                    else { return nil }
+                    return (lat, lon)
+                }
+        }
+        let placemarks = matches("<Placemark[^>]*>(.*?)</Placemark>", text)
+        let bodies = placemarks.isEmpty ? [[ "", text ]] : placemarks.map { ["", $0[1]] }
+        for body in bodies {
+            let b = body[1]
+            let name = matches("<name>(.*?)</name>", b).first.map { cleanName($0[1]) } ?? baseName
+            for line in matches("<LineString[^>]*>.*?<coordinates>(.*?)</coordinates>", b) {
+                if let r = makeRoute(name: name, pts: coords(line[1]), note: "مستورد من KML") {
+                    result.routes.append(r)
+                }
+            }
+            for gx in matches("<gx:Track[^>]*>(.*?)</gx:Track>", b) {
+                var pts: [(Double, Double)] = []
+                for m in matches("<gx:coord>([\\-0-9.]+)\\s+([\\-0-9.]+)", gx[1]) {
+                    if let lon = Double(m[1]), let lat = Double(m[2]) { pts.append((lat, lon)) }
+                }
+                if let r = makeRoute(name: name, pts: pts, note: "مستورد من KML") { result.routes.append(r) }
+            }
+            for point in matches("<Point[^>]*>.*?<coordinates>(.*?)</coordinates>", b) {
+                if let first = coords(point[1]).first {
+                    result.places.append(SavedPlace(name: name, note: "مستوردة من KML",
+                                                    lat: first.0, lon: first.1, icon: "mappin",
+                                                    colorName: "orange", createdAt: Date()))
+                }
+            }
+        }
+        return result
+    }
+
+    // فك أول ملف KML داخل KMZ (zip) بدون مكتبات خارجية
+    static func unzipFirstKML(_ data: Data) -> String? {
+        let bytes = [UInt8](data)
+        func u16(_ i: Int) -> Int { Int(bytes[i]) | Int(bytes[i + 1]) << 8 }
+        func u32(_ i: Int) -> Int { u16(i) | u16(i + 2) << 16 }
+        var i = 0
+        while i + 30 <= bytes.count {
+            guard bytes[i] == 0x50, bytes[i + 1] == 0x4B, bytes[i + 2] == 0x03, bytes[i + 3] == 0x04
+            else { break }
+            let method = u16(i + 8)
+            let compSize = u32(i + 18)
+            let nameLen = u16(i + 26)
+            let extraLen = u16(i + 28)
+            let nameStart = i + 30
+            guard nameStart + nameLen <= bytes.count else { return nil }
+            let name = String(bytes: bytes[nameStart..<(nameStart + nameLen)], encoding: .utf8) ?? ""
+            let dataStart = nameStart + nameLen + extraLen
+            guard dataStart + compSize <= bytes.count else { return nil }
+            if name.lowercased().hasSuffix(".kml") {
+                let payload = Data(bytes[dataStart..<(dataStart + compSize)])
+                if method == 0 { return String(data: payload, encoding: .utf8) }
+                if method == 8 {
+                    let capacity = max(compSize * 20, 1_000_000)
+                    let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+                    defer { dst.deallocate() }
+                    let written = payload.withUnsafeBytes { raw -> Int in
+                        guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                        return compression_decode_buffer(dst, capacity, base, payload.count,
+                                                         nil, COMPRESSION_ZLIB)
+                    }
+                    if written > 0 {
+                        return String(data: Data(bytes: dst, count: written), encoding: .utf8)
+                    }
+                }
+                return nil
+            }
+            i = dataStart + compSize
+        }
+        return nil
+    }
+}
+
 // MARK: - مساراتي
 
 struct RoutesScreen: View {
@@ -2657,6 +2831,7 @@ struct RoutesScreen: View {
     @State private var selected: SavedRoute? = nil
     @State private var showImporter = false
     @State private var importError = false
+    @State private var importMessage: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -2703,7 +2878,7 @@ struct RoutesScreen: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { showImporter = true } label: {
-                        Label("استيراد GPX", systemImage: "square.and.arrow.down")
+                        Label("استيراد مسار", systemImage: "square.and.arrow.down")
                     }
                 }
             }
@@ -2711,19 +2886,30 @@ struct RoutesScreen: View {
                 RouteDetailSheet(route: route) { selected = nil }
             }
             .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: [UTType(filenameExtension: "gpx") ?? .xml, .xml],
-                          allowsMultipleSelection: false) { result in
-                if case .success(let urls) = result, let url = urls.first,
-                   let route = GPX.importRoute(from: url) {
-                    store.addRoute(route)
-                } else {
-                    importError = true
+                          allowedContentTypes: [UTType(filenameExtension: "gpx") ?? .xml,
+                                                UTType(filenameExtension: "kml") ?? .xml,
+                                                UTType(filenameExtension: "kmz") ?? .data,
+                                                .xml, .data],
+                          allowsMultipleSelection: true) { result in
+                var added = 0
+                if case .success(let urls) = result {
+                    for url in urls {
+                        let imported = TrackImport.importFile(from: url)
+                        imported.routes.forEach { store.addRoute($0) }
+                        imported.places.forEach { store.addPlace($0) }
+                        added += imported.routes.count + imported.places.count
+                    }
                 }
+                if added == 0 { importError = true } else { importMessage = "تم استيراد \(added) عنصراً إلى مساراتك وأماكنك." }
             }
+            .alert("اكتمل الاستيراد", isPresented: Binding(
+                get: { importMessage != nil }, set: { if !$0 { importMessage = nil } })) {
+                Button("حسناً", role: .cancel) {}
+            } message: { Text(importMessage ?? "") }
             .alert("تعذر استيراد الملف", isPresented: $importError) {
                 Button("حسناً", role: .cancel) {}
             } message: {
-                Text("تأكد أن الملف بصيغة GPX ويحتوي نقاط مسار.")
+                Text("تأكد أن الملف بصيغة GPX أو KML أو KMZ ويحتوي مساراً أو نقاطاً.")
             }
         }
     }
