@@ -170,6 +170,7 @@ final class Store: ObservableObject {
     @Published var boundsRequest: (sw: CLLocationCoordinate2D, ne: CLLocationCoordinate2D, token: UUID)? = nil
     @Published var pickingDestination = false
     @Published var destinationRequest: (coordinate: CLLocationCoordinate2D, token: UUID)? = nil
+    @Published var directRoute = false
 
     private var routesURL: URL { docs.appendingPathComponent("routes.json") }
     private var placesURL: URL { docs.appendingPathComponent("places.json") }
@@ -1211,10 +1212,10 @@ final class DesertRouter: ObservableObject {
 // MARK: - طبقة دروب السعودية (كل المملكة)
 final class DesertLayerManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
     static let shared = DesertLayerManager()
-    static let downloadURL = URL(string: "https://github.com/atmnh2010/DuplicateContacts/releases/download/desert-sa-v2/desert-sa2.mbtiles")!
+    static let downloadURL = URL(string: "https://github.com/atmnh2010/DuplicateContacts/releases/download/desert-sa-v3/desert-sa3.mbtiles")!
     static var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("desert-sa2.mbtiles")
+            .appendingPathComponent("desert-sa3.mbtiles")
     }
     @Published var installed = FileManager.default.fileExists(atPath: DesertLayerManager.fileURL.path)
     @Published var progress: Double? = nil
@@ -1274,7 +1275,9 @@ enum DesertStyle {
                            "desert-track", "desert-unpaved", "desert-peak", "desert-water-poi",
                            "sa-wadis", "sa-tracks-casing", "sa-tracks", "sa-unpaved",
                            "sa-satellite", "sa-track-names", "sa-wadi-names",
-                           "sa-erg-names", "sa-place-names", "sa-water-names"]
+                           "sa-erg-names", "sa-place-names", "sa-water-names",
+                           "sa-paved", "sa-paved-names", "sa-sabkha", "sa-waterpoly",
+                           "sa-sandpoly", "sa-peak-names", "sa-watersrc"]
 
     static func remove(from style: MLNStyle) {
         for id in layerIDs {
@@ -1459,13 +1462,46 @@ enum DesertStyle {
             nameLayer("sa-place-names", "place",
                       dark ? UIColor.white : UIColor(red: 0.15, green: 0.15, blue: 0.15, alpha: 1),
                       8, alongLine: false)
+            nameLayer("sa-peak-names", "peak",
+                      dark ? UIColor(red: 0.95, green: 0.85, blue: 0.65, alpha: 1)
+                           : UIColor(red: 0.45, green: 0.28, blue: 0.10, alpha: 1), 9, alongLine: false)
+            nameLayer("sa-watersrc", "watersrc",
+                      dark ? UIColor(red: 0.55, green: 0.85, blue: 1.0, alpha: 1)
+                           : UIColor(red: 0.0, green: 0.45, blue: 0.85, alpha: 1), 10, alongLine: false)
+            nameLayer("sa-paved-names", "paved",
+                      dark ? UIColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1)
+                           : UIColor(red: 0.25, green: 0.25, blue: 0.25, alpha: 1), 10, alongLine: true)
+            saLayer("sa-paved", "paved",
+                    dark ? UIColor(red: 0.85, green: 0.85, blue: 0.85, alpha: 0.95)
+                         : UIColor(red: 0.98, green: 0.80, blue: 0.35, alpha: 0.95),
+                    [6: 1.4, 9: 2.4, 12: 4.2])
+            func fillLayer(_ id: String, _ kind: String, _ color: UIColor, _ opacity: Double) {
+                let layer = MLNFillStyleLayer(identifier: id, source: sa)
+                layer.sourceLayerIdentifier = "desert"
+                layer.predicate = NSPredicate(format: "%K == %@", "kind", kind)
+                layer.minimumZoomLevel = 6
+                layer.fillColor = expr(color)
+                layer.fillOpacity = expr(opacity)
+                insert(layer)
+            }
+            fillLayer("sa-sandpoly", "sandpoly",
+                      dark ? UIColor(red: 0.45, green: 0.36, blue: 0.18, alpha: 1)
+                           : UIColor(red: 0.96, green: 0.85, blue: 0.55, alpha: 1), 0.35)
+            fillLayer("sa-sabkha", "sabkha",
+                      dark ? UIColor(red: 0.55, green: 0.60, blue: 0.62, alpha: 1)
+                           : UIColor(red: 0.88, green: 0.92, blue: 0.94, alpha: 1), 0.65)
+            fillLayer("sa-waterpoly", "waterpoly",
+                      dark ? UIColor(red: 0.15, green: 0.40, blue: 0.75, alpha: 1)
+                           : UIColor(red: 0.35, green: 0.65, blue: 0.95, alpha: 1), 0.75)
         }
 
         // قمر صناعي كخلفية تحت الدروب والأسماء (يحتاج نت للبلاطات الجديدة ويُخزَّن مؤقتاً)
         if style.source(withIdentifier: "sa-sat") == nil {
             let sat = MLNRasterTileSource(
                 identifier: "sa-sat",
-                tileURLTemplates: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+                tileURLTemplates: [UserDefaults.standard.bool(forKey: "satClarity")
+                    ? "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false"
+                    : "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
                 options: [.tileSize: 256, .minimumZoomLevel: 1, .maximumZoomLevel: 18,
                           .attributionInfos: [MLNAttributionInfo(
                             title: NSAttributedString(string: "Esri World Imagery"),
@@ -1506,6 +1542,7 @@ struct OfflineMapRepresentable: UIViewRepresentable {
     var darkMode: Bool
     var desertStyle: Bool
     var satOpacity: Double = 0.85
+    var satClarity: Bool = false
     var overlays: [OverlaySpec]
     var annotations: [AnnotationSpec]
     var followCoordinate: CLLocationCoordinate2D?
@@ -1538,6 +1575,13 @@ struct OfflineMapRepresentable: UIViewRepresentable {
         context.coordinator.onTap = onTap
         if let layer = map.style?.layer(withIdentifier: "sa-satellite") as? MLNRasterStyleLayer {
             layer.rasterOpacity = NSExpression(forConstantValue: NSNumber(value: satOpacity))
+        }
+        if context.coordinator.satClarity != satClarity {
+            context.coordinator.satClarity = satClarity
+            UserDefaults.standard.set(satClarity, forKey: "satClarity")
+            if desertStyle, let style = map.style {
+                DesertStyle.apply(to: style, dark: context.coordinator.darkMode)
+            }
         }
         context.coordinator.desertStyle = desertStyle
         context.coordinator.darkMode = darkMode
@@ -1657,6 +1701,7 @@ struct OfflineMapRepresentable: UIViewRepresentable {
             guard let map = g.view as? MLNMapView else { return }
             onTap(map.convert(g.location(in: map), toCoordinateFrom: map))
         }
+        var satClarity: Bool = UserDefaults.standard.bool(forKey: "satClarity")
         var desertStyle: Bool
         var darkMode: Bool
         var lastCenterToken: UUID? = nil
@@ -1791,6 +1836,7 @@ struct MapScreen: View {
     @AppStorage("appearanceMode") private var appearanceMode = "light"
     @AppStorage("desertStyle") private var desertStyle = true
     @AppStorage("satOpacity") private var satOpacity = 0.85
+    @AppStorage("satClarity") private var satClarity = false
     @ObservedObject private var offline = OfflineManager.shared
     @ObservedObject private var router = DesertRouter.shared
     @State private var sheet: MapSheet? = nil
@@ -1883,6 +1929,7 @@ struct MapScreen: View {
                         darkMode: appearanceMode == "dark",
                         desertStyle: desertStyle,
                         satOpacity: satOpacity,
+                        satClarity: satClarity,
                         overlays: overlays,
                         annotations: annotations,
                         followCoordinate: tracker.followMe ? tracker.location?.coordinate : nil,
@@ -1895,6 +1942,7 @@ struct MapScreen: View {
                         Image(systemName: "globe.asia.australia.fill").foregroundColor(.orange)
                         Text("القمر الصناعي").font(.caption.bold())
                         Slider(value: $satOpacity, in: 0...1).tint(.orange)
+                        Toggle("Clarity", isOn: $satClarity).labelsHidden().tint(.orange)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -1963,6 +2011,16 @@ struct MapScreen: View {
         .onChange(of: store.destinationRequest?.token) { _ in
             guard let dest = store.destinationRequest?.coordinate,
                   let from = tracker.location?.coordinate else { return }
+            if store.directRoute {
+                let d = CLLocation(latitude: from.latitude, longitude: from.longitude)
+                    .distance(from: CLLocation(latitude: dest.latitude, longitude: dest.longitude))
+                store.previewRoute = SavedRoute(
+                    name: "توجيه مباشر", note: "", createdAt: Date(),
+                    points: [TrackPoint(lat: from.latitude, lon: from.longitude, time: Date(), speed: -1, altitude: 0),
+                             TrackPoint(lat: dest.latitude, lon: dest.longitude, time: Date(), speed: -1, altitude: 0)],
+                    distanceMeters: d, durationSeconds: 0)
+                return
+            }
             router.route(from: from, to: dest) { route in
                 if let route { store.previewRoute = route }
             }
@@ -2311,6 +2369,13 @@ struct DesertNavSheet: View {
                         }
                     }
                 } else {
+                    Section("طريقة التوجيه") {
+                        Picker("الطريقة", selection: $store.directRoute) {
+                            Text("عبر الطرق والدروب").tag(false)
+                            Text("خط مباشر للوجهة").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                    }
                     Section("اختر وجهتك") {
                         Button {
                             onDone()
@@ -2961,7 +3026,7 @@ struct OfflineMapsScreen: View {
                             .font(.caption).foregroundColor(.secondary)
                         Button("إلغاء التنزيل") { desertLayer.cancel() }
                     } else {
-                        Text("طبقة واحدة لكل السعودية (نحو 45 ميغابايت) فيها كل الدروب البرية والمسارات والطرق غير المعبدة والأودية من بيانات الخريطة المفتوحة، تظهر من زوم بعيد وتعمل بدون نت بعد تنزيلها مرة واحدة.")
+                        Text("طبقة واحدة لكل السعودية (نحو 59 ميغابايت) فيها كل الدروب البرية والمسارات والطرق غير المعبدة والأودية من بيانات الخريطة المفتوحة، تظهر من زوم بعيد وتعمل بدون نت بعد تنزيلها مرة واحدة.")
                             .font(.subheadline).foregroundColor(.secondary)
                         Button { desertLayer.download() } label: {
                             Label("تنزيل طبقة دروب السعودية", systemImage: "arrow.down.circle.fill")
