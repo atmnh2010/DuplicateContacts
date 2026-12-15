@@ -952,17 +952,78 @@ final class OfflineManager: ObservableObject {
 }
 
 
+
+// MARK: - طبقة دروب السعودية (كل المملكة)
+final class DesertLayerManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
+    static let shared = DesertLayerManager()
+    static let downloadURL = URL(string: "https://github.com/atmnh2010/DuplicateContacts/releases/download/desert-sa-v1/desert-sa.mbtiles")!
+    static var fileURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("desert-sa.mbtiles")
+    }
+    @Published var installed = FileManager.default.fileExists(atPath: DesertLayerManager.fileURL.path)
+    @Published var progress: Double? = nil
+    @Published var errorText: String? = nil
+    private var task: URLSessionDownloadTask? = nil
+
+    var sizeText: String {
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: Self.fileURL.path)[.size] as? NSNumber)?.doubleValue ?? 0
+        return TileMath.sizeText(bytes)
+    }
+    func download() {
+        guard progress == nil else { return }
+        errorText = nil
+        progress = 0
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
+        task = session.downloadTask(with: Self.downloadURL)
+        task?.resume()
+    }
+    func cancel() { task?.cancel(); task = nil; progress = nil }
+    func delete() {
+        try? FileManager.default.removeItem(at: Self.fileURL)
+        installed = false
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        if totalBytesExpectedToWrite > 0 {
+            progress = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+        }
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        let dest = Self.fileURL
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try FileManager.default.moveItem(at: location, to: dest)
+            installed = true
+        } catch {
+            errorText = "تعذر حفظ طبقة الدروب على الجهاز."
+        }
+        progress = nil
+        task = nil
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error, (error as NSError).code != NSURLErrorCancelled {
+            errorText = "تعذر تنزيل طبقة الدروب، تأكد من الاتصال وحاول مرة أخرى."
+        }
+        if error != nil { progress = nil; self.task = nil }
+    }
+}
+
 // MARK: - النمط الصحراوي لخريطة بدون نت
 // طبقات تُضاف فوق نمط OpenFreeMap لإبراز الدروب والأودية والرمال والقمم ومصادر المياه
 // من نفس بيانات OpenStreetMap، فتعمل داخل المناطق المحفوظة بدون إنترنت.
 enum DesertStyle {
     static let layerIDs = ["desert-sand", "desert-rock", "desert-wadi", "desert-track-casing",
-                           "desert-track", "desert-unpaved", "desert-peak", "desert-water-poi"]
+                           "desert-track", "desert-unpaved", "desert-peak", "desert-water-poi",
+                           "sa-wadis", "sa-tracks-casing", "sa-tracks", "sa-unpaved"]
 
     static func remove(from style: MLNStyle) {
         for id in layerIDs {
             if let layer = style.layer(withIdentifier: id) { style.removeLayer(layer) }
         }
+        if let src = style.source(withIdentifier: "desert-sa") { style.removeSource(src) }
     }
 
     static func apply(to style: MLNStyle, dark: Bool) {
@@ -1069,6 +1130,43 @@ enum DesertStyle {
         water.textHaloColor = expr(dark ? UIColor.black : UIColor.white)
         water.textHaloWidth = expr(1.2)
         insert(water)
+
+
+        // طبقة كل دروب السعودية المحملة (MBTiles) إن وُجدت على الجهاز
+        if FileManager.default.fileExists(atPath: DesertLayerManager.fileURL.path),
+           style.source(withIdentifier: "desert-sa") == nil,
+           let saURL = URL(string: "mbtiles://\(DesertLayerManager.fileURL.path)") {
+            let sa = MLNVectorTileSource(identifier: "desert-sa", configurationURL: saURL)
+            style.addSource(sa)
+            func saLayer(_ id: String, _ kind: String, _ color: UIColor,
+                         _ stops: [NSNumber: NSNumber], dash: [NSNumber]? = nil) {
+                let layer = MLNLineStyleLayer(identifier: id, source: sa)
+                layer.sourceLayerIdentifier = "desert"
+                layer.predicate = NSPredicate(format: "%K == %@", "kind", kind)
+                layer.minimumZoomLevel = 6
+                layer.lineColor = expr(color)
+                layer.lineWidth = width(stops)
+                if let dash { layer.lineDashPattern = expr(dash) }
+                layer.lineCap = expr("round")
+                layer.lineJoin = expr("round")
+                insert(layer)
+            }
+            saLayer("sa-wadis", "wadis",
+                    dark ? UIColor(red: 0.35, green: 0.65, blue: 0.95, alpha: 0.9)
+                         : UIColor(red: 0.10, green: 0.45, blue: 0.85, alpha: 0.9),
+                    [6: 0.7, 9: 1.2, 12: 2.4], dash: [3, 1.5])
+            saLayer("sa-tracks-casing", "tracks",
+                    dark ? UIColor.black.withAlphaComponent(0.55) : UIColor.white.withAlphaComponent(0.7),
+                    [6: 1.8, 9: 3.0, 12: 5.0])
+            saLayer("sa-tracks", "tracks",
+                    dark ? UIColor(red: 0.95, green: 0.65, blue: 0.30, alpha: 1)
+                         : UIColor(red: 0.62, green: 0.34, blue: 0.08, alpha: 1),
+                    [6: 1.1, 9: 2.0, 12: 3.4], dash: [2.5, 1.2])
+            saLayer("sa-unpaved", "unpaved",
+                    dark ? UIColor(red: 1.0, green: 0.72, blue: 0.35, alpha: 1)
+                         : UIColor(red: 0.85, green: 0.45, blue: 0.10, alpha: 1),
+                    [6: 1.0, 9: 1.8, 12: 3.2])
+        }
 
         // أسماء الهجر والأماكن الصغيرة من زوم أبعد وبحجم أكبر
         if let labels = style.layer(withIdentifier: "label_other") as? MLNSymbolStyleLayer {
@@ -2347,6 +2445,7 @@ struct SaveRegionSheet: View {
 struct OfflineMapsScreen: View {
     @EnvironmentObject var store: Store
     @ObservedObject var offline = OfflineManager.shared
+    @ObservedObject var desertLayer = DesertLayerManager.shared
     @State private var showSave = false
     @State private var deleteTarget: OfflineRegionGroup? = nil
 
@@ -2373,6 +2472,37 @@ struct OfflineMapsScreen: View {
                             .font(.caption).foregroundColor(.secondary)
                     }
                     if let err = offline.lastError {
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.red).font(.subheadline)
+                    }
+                }
+
+                Section("دروب السعودية الصحراوية (كل المملكة)") {
+                    if desertLayer.installed {
+                        Label("مثبتة على الجهاز (\(desertLayer.sizeText)) وتعمل بدون نت فوق خريطة «بدون نت» مع النمط الصحراوي: كل الدروب البرية والطرق غير المعبدة والأودية من زوم بعيد.",
+                              systemImage: "checkmark.circle.fill")
+                            .foregroundColor(.green).font(.subheadline)
+                        Button(role: .destructive) { desertLayer.delete() } label: {
+                            Label("حذف طبقة الدروب", systemImage: "trash")
+                        }
+                    } else if let p = desertLayer.progress {
+                        ProgressView(value: p).tint(.orange)
+                        Text("جارٍ تنزيل طبقة الدروب… \(Int(p * 100))٪")
+                            .font(.caption).foregroundColor(.secondary)
+                        Button("إلغاء التنزيل") { desertLayer.cancel() }
+                    } else {
+                        Text("طبقة واحدة لكل السعودية (نحو 39 ميغابايت) فيها كل الدروب البرية والمسارات والطرق غير المعبدة والأودية من بيانات الخريطة المفتوحة، تظهر من زوم بعيد وتعمل بدون نت بعد تنزيلها مرة واحدة.")
+                            .font(.subheadline).foregroundColor(.secondary)
+                        Button { desertLayer.download() } label: {
+                            Label("تنزيل طبقة دروب السعودية", systemImage: "arrow.down.circle.fill")
+                                .font(.headline)
+                        }
+                        .disabled(!offline.isOnline)
+                        if !offline.isOnline {
+                            Text("يحتاج التنزيل اتصالاً بالإنترنت مرة واحدة.").font(.caption).foregroundColor(.red)
+                        }
+                    }
+                    if let err = desertLayer.errorText {
                         Label(err, systemImage: "exclamationmark.triangle.fill")
                             .foregroundColor(.red).font(.subheadline)
                     }
