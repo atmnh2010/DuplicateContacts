@@ -1274,7 +1274,7 @@ enum DesertStyle {
     static let layerIDs = ["desert-sand", "desert-rock", "desert-wadi", "desert-track-casing",
                            "desert-track", "desert-unpaved", "desert-peak", "desert-water-poi",
                            "sa-wadis", "sa-tracks-casing", "sa-tracks", "sa-unpaved",
-                           "sa-satellite", "sa-track-names", "sa-wadi-names",
+                           "sa-satellite", "sa-unpaved-names", "sa-sabkha-names", "sa-sand-names", "sa-track-names", "sa-wadi-names",
                            "sa-erg-names", "sa-place-names", "sa-water-names",
                            "sa-paved", "sa-paved-names", "sa-sabkha", "sa-waterpoly",
                            "sa-sandpoly", "sa-peak-names", "sa-watersrc"]
@@ -1430,7 +1430,7 @@ enum DesertStyle {
 
             // أسماء الدروب والأودية على خطوطها، والعروق والأماكن والمياه كنقاط
             func nameLayer(_ id: String, _ kind: String, _ color: UIColor,
-                           _ minZoom: Float, alongLine: Bool) {
+                           _ minZoom: Float, alongLine: Bool, overlap: Bool = false) {
                 let layer = MLNSymbolStyleLayer(identifier: id, source: sa)
                 layer.sourceLayerIdentifier = "desert"
                 layer.predicate = NSPredicate(format: "%K == %@ AND name != nil", "kind", kind)
@@ -1445,6 +1445,10 @@ enum DesertStyle {
                     layer.symbolPlacement = expr("line")
                     layer.symbolSpacing = expr(220)
                 }
+                if overlap {
+                    layer.textAllowsOverlap = expr(true)
+                    layer.iconAllowsOverlap = expr(true)
+                }
                 insert(layer)
             }
             nameLayer("sa-wadi-names", "wadis",
@@ -1455,22 +1459,31 @@ enum DesertStyle {
                            : UIColor(red: 0.30, green: 0.15, blue: 0.05, alpha: 1), 7, alongLine: true)
             nameLayer("sa-erg-names", "erg",
                       dark ? UIColor(red: 1.0, green: 0.75, blue: 0.65, alpha: 1)
-                           : UIColor(red: 0.80, green: 0.35, blue: 0.30, alpha: 1), 6, alongLine: false)
+                           : UIColor(red: 0.80, green: 0.35, blue: 0.30, alpha: 1), 6, alongLine: false, overlap: true)
             nameLayer("sa-water-names", "water",
                       dark ? UIColor(red: 0.55, green: 0.80, blue: 1.0, alpha: 1)
                            : UIColor(red: 0.05, green: 0.30, blue: 0.75, alpha: 1), 7, alongLine: false)
             nameLayer("sa-place-names", "place",
                       dark ? UIColor.white : UIColor(red: 0.15, green: 0.15, blue: 0.15, alpha: 1),
-                      6, alongLine: false)
+                      6, alongLine: false, overlap: true)
             nameLayer("sa-peak-names", "peak",
                       dark ? UIColor(red: 0.95, green: 0.85, blue: 0.65, alpha: 1)
-                           : UIColor(red: 0.45, green: 0.28, blue: 0.10, alpha: 1), 7, alongLine: false)
+                           : UIColor(red: 0.45, green: 0.28, blue: 0.10, alpha: 1), 7, alongLine: false, overlap: true)
             nameLayer("sa-watersrc", "watersrc",
                       dark ? UIColor(red: 0.55, green: 0.85, blue: 1.0, alpha: 1)
                            : UIColor(red: 0.0, green: 0.45, blue: 0.85, alpha: 1), 8, alongLine: false)
             nameLayer("sa-paved-names", "paved",
                       dark ? UIColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1)
                            : UIColor(red: 0.25, green: 0.25, blue: 0.25, alpha: 1), 8, alongLine: true)
+            nameLayer("sa-unpaved-names", "unpaved",
+                      dark ? UIColor(red: 1.0, green: 0.85, blue: 0.60, alpha: 1)
+                           : UIColor(red: 0.55, green: 0.30, blue: 0.05, alpha: 1), 8, alongLine: true)
+            nameLayer("sa-sabkha-names", "sabkha",
+                      dark ? UIColor(red: 0.80, green: 0.90, blue: 0.95, alpha: 1)
+                           : UIColor(red: 0.25, green: 0.45, blue: 0.55, alpha: 1), 7, alongLine: false, overlap: true)
+            nameLayer("sa-sand-names", "sandpoly",
+                      dark ? UIColor(red: 1.0, green: 0.85, blue: 0.60, alpha: 1)
+                           : UIColor(red: 0.70, green: 0.45, blue: 0.15, alpha: 1), 7, alongLine: false, overlap: true)
             saLayer("sa-paved", "paved",
                     dark ? UIColor(red: 0.85, green: 0.85, blue: 0.85, alpha: 0.95)
                          : UIColor(red: 0.98, green: 0.80, blue: 0.35, alpha: 0.95),
