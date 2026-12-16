@@ -1437,7 +1437,7 @@ enum DesertStyle {
                 layer.minimumZoomLevel = minZoom
                 layer.text = NSExpression(format: "CAST(name, 'NSString')")
                 layer.textFontNames = expr(["Noto Sans Bold"])
-                layer.textFontSize = width([9: 11, 12: 13, 15: 15])
+                layer.textFontSize = width([7: 12, 10: 13.5, 13: 15, 15: 16])
                 layer.textColor = expr(color)
                 layer.textHaloColor = expr(dark ? UIColor.black : UIColor.white)
                 layer.textHaloWidth = expr(1.4)
@@ -1449,28 +1449,28 @@ enum DesertStyle {
             }
             nameLayer("sa-wadi-names", "wadis",
                       dark ? UIColor(red: 0.55, green: 0.80, blue: 1.0, alpha: 1)
-                           : UIColor(red: 0.05, green: 0.30, blue: 0.75, alpha: 1), 9, alongLine: true)
+                           : UIColor(red: 0.05, green: 0.30, blue: 0.75, alpha: 1), 7, alongLine: true)
             nameLayer("sa-track-names", "tracks",
                       dark ? UIColor(red: 1.0, green: 0.85, blue: 0.55, alpha: 1)
-                           : UIColor(red: 0.30, green: 0.15, blue: 0.05, alpha: 1), 9, alongLine: true)
+                           : UIColor(red: 0.30, green: 0.15, blue: 0.05, alpha: 1), 7, alongLine: true)
             nameLayer("sa-erg-names", "erg",
                       dark ? UIColor(red: 1.0, green: 0.75, blue: 0.65, alpha: 1)
-                           : UIColor(red: 0.80, green: 0.35, blue: 0.30, alpha: 1), 8, alongLine: false)
+                           : UIColor(red: 0.80, green: 0.35, blue: 0.30, alpha: 1), 6, alongLine: false)
             nameLayer("sa-water-names", "water",
                       dark ? UIColor(red: 0.55, green: 0.80, blue: 1.0, alpha: 1)
-                           : UIColor(red: 0.05, green: 0.30, blue: 0.75, alpha: 1), 9, alongLine: false)
+                           : UIColor(red: 0.05, green: 0.30, blue: 0.75, alpha: 1), 7, alongLine: false)
             nameLayer("sa-place-names", "place",
                       dark ? UIColor.white : UIColor(red: 0.15, green: 0.15, blue: 0.15, alpha: 1),
-                      8, alongLine: false)
+                      6, alongLine: false)
             nameLayer("sa-peak-names", "peak",
                       dark ? UIColor(red: 0.95, green: 0.85, blue: 0.65, alpha: 1)
-                           : UIColor(red: 0.45, green: 0.28, blue: 0.10, alpha: 1), 9, alongLine: false)
+                           : UIColor(red: 0.45, green: 0.28, blue: 0.10, alpha: 1), 7, alongLine: false)
             nameLayer("sa-watersrc", "watersrc",
                       dark ? UIColor(red: 0.55, green: 0.85, blue: 1.0, alpha: 1)
-                           : UIColor(red: 0.0, green: 0.45, blue: 0.85, alpha: 1), 10, alongLine: false)
+                           : UIColor(red: 0.0, green: 0.45, blue: 0.85, alpha: 1), 8, alongLine: false)
             nameLayer("sa-paved-names", "paved",
                       dark ? UIColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1)
-                           : UIColor(red: 0.25, green: 0.25, blue: 0.25, alpha: 1), 10, alongLine: true)
+                           : UIColor(red: 0.25, green: 0.25, blue: 0.25, alpha: 1), 8, alongLine: true)
             saLayer("sa-paved", "paved",
                     dark ? UIColor(red: 0.85, green: 0.85, blue: 0.85, alpha: 0.95)
                          : UIColor(red: 0.98, green: 0.80, blue: 0.35, alpha: 0.95),
@@ -2021,6 +2021,9 @@ struct MapScreen: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
+        }
+        .onChange(of: mapEngineRaw) { raw in
+            if raw == MapEngine.offline.rawValue { desertStyle = true }
         }
         .onChange(of: store.destinationRequest?.token) { _ in
             guard let dest = store.destinationRequest?.coordinate,
