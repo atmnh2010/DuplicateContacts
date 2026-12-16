@@ -1509,8 +1509,10 @@ enum DesertStyle {
             style.addSource(sat)
             let satLayer = MLNRasterStyleLayer(identifier: "sa-satellite", source: sat)
             satLayer.rasterOpacity = expr(NSNumber(value: UserDefaults.standard.object(forKey: "satOpacity") as? Double ?? 0.85))
-            if let first = style.layers.first {
-                style.insertLayer(satLayer, below: first)
+            if let anchor = style.layer(withIdentifier: "sa-wadis") {
+                style.insertLayer(satLayer, below: anchor)
+            } else if style.layers.count > 1 {
+                style.insertLayer(satLayer, below: style.layers[1])
             } else {
                 style.addLayer(satLayer)
             }
@@ -1949,17 +1951,7 @@ struct MapScreen: View {
                         boundsRequest: store.boundsRequest,
                         onUserPan: { if tracker.followMe { tracker.followMe = false } },
                         onTap: { c in
-                            if mapEngine == .offline && desertStyle {
-                    HStack(spacing: 8) {
-                        Image(systemName: "globe.asia.australia.fill").foregroundColor(.orange)
-                        Text("القمر الصناعي").font(.caption.bold())
-                        Slider(value: $satOpacity, in: 0...1).tint(.orange)
-                        Toggle("Clarity", isOn: $satClarity).labelsHidden().tint(.orange)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                }
-                if store.pickingDestination {
+                            if store.pickingDestination {
                                 store.pickingDestination = false
                                 store.destinationRequest = (c, UUID())
                             }
@@ -1986,6 +1978,16 @@ struct MapScreen: View {
 
             VStack(spacing: 8) {
                 topBar
+                if mapEngine == .offline && desertStyle {
+                    HStack(spacing: 8) {
+                        Image(systemName: "globe.asia.australia.fill").foregroundColor(.orange)
+                        Text("القمر الصناعي").font(.caption.bold())
+                        Slider(value: $satOpacity, in: 0...1).tint(.orange)
+                        Toggle("Clarity", isOn: $satClarity).labelsHidden().tint(.orange)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
                 if tracker.offRoute { offRouteBanner }
                 if tracker.authStatus == .denied || tracker.authStatus == .restricted {
                     permissionBanner
