@@ -30,8 +30,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: مساري
-        CFBundleShortVersionString: "1.7"
-        CFBundleVersion: "9"
+        CFBundleShortVersionString: "1.8"
+        CFBundleVersion: "10"
         UILaunchScreen:
           UIColorName: AccentColor
         NSLocationWhenInUseUsageDescription: يحتاج التطبيق إلى موقعك لتسجيل مسار رحلتك على الخريطة وإرشادك للرجوع معه وتنبيهك إذا خرجت عنه.
@@ -70,8 +70,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.routetracker
-        MARKETING_VERSION: "1.7"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "1.8"
+        CURRENT_PROJECT_VERSION: "10"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: "NO"

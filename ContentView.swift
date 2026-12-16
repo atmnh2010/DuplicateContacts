@@ -1854,7 +1854,7 @@ struct MapScreen: View {
     @State private var showDiscardConfirm = false
 
     enum MapSheet: Identifiable {
-        case saveRoute, savePlace, markerPicker, saveRegion, desertNav
+        case saveRoute, savePlace, markerPicker, saveRegion, desertNav, nameSearch
         var id: Int {
             switch self {
             case .saveRoute: return 0
@@ -1862,6 +1862,7 @@ struct MapScreen: View {
             case .markerPicker: return 2
             case .saveRegion: return 3
             case .desertNav: return 4
+            case .nameSearch: return 5
             }
         }
     }
@@ -2043,6 +2044,7 @@ struct MapScreen: View {
             case .markerPicker: MarkerPickerSheet { sheet = nil }
             case .saveRegion: SaveRegionSheet { sheet = nil }
             case .desertNav: DesertNavSheet { sheet = nil }
+            case .nameSearch: NameSearchSheet { sheet = nil }
             }
         }
     }
@@ -2088,6 +2090,12 @@ struct MapScreen: View {
                     .background(.ultraThinMaterial, in: Circle())
             }
             }
+            Button { sheet = .nameSearch } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.title3).padding(9)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("بحث بالأسماء")
             AppearanceToggle()
         }
     }
@@ -2345,6 +2353,186 @@ struct MapScreen: View {
 }
 
 // MARK: - أوراق الحفظ والاختيار
+
+// MARK: - بحث الأسماء العربية بدون نت
+struct NameEntry: Identifiable {
+    var id: String { "\(name)-\(lat)-\(lon)" }
+    var name: String; var kind: String; var lat: Double; var lon: Double
+    var kindTitle: String {
+        switch kind {
+        case "tracks": return "درب"
+        case "unpaved": return "طريق غير معبد"
+        case "paved": return "طريق"
+        case "wadis": return "وادٍ"
+        case "place": return "مكان"
+        case "peak": return "قمة"
+        case "erg": return "عرق"
+        case "watersrc": return "مصدر مياه"
+        case "water", "waterpoly": return "مياه"
+        case "sabkha": return "سبخة"
+        default: return "معلم"
+        }
+    }
+    var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
+}
+
+final class NameIndex: NSObject, ObservableObject, URLSessionDownloadDelegate {
+    static let shared = NameIndex()
+    static let downloadURL = URL(string: "https://github.com/atmnh2010/DuplicateContacts/releases/download/desert-names-v1/desert-names.zz")!
+    static var fileURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("desert-names.zz")
+    }
+    @Published var installed = FileManager.default.fileExists(atPath: NameIndex.fileURL.path)
+    @Published var downloading = false
+    @Published var errorText: String? = nil
+    private var entries: [NameEntry] = []
+    private var loaded = false
+
+    func download() {
+        guard !downloading else { return }
+        downloading = true; errorText = nil
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
+        session.downloadTask(with: Self.downloadURL).resume()
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        try? FileManager.default.removeItem(at: Self.fileURL)
+        do {
+            try FileManager.default.moveItem(at: location, to: Self.fileURL)
+            installed = true; loaded = false
+        } catch { errorText = "تعذر حفظ فهرس الأسماء." }
+        downloading = false
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if error != nil { downloading = false; errorText = "تعذر تنزيل فهرس الأسماء، تأكد من الاتصال." }
+    }
+    private func loadIfNeeded() {
+        guard !loaded, let raw = try? Data(contentsOf: Self.fileURL) else { return }
+        let capacity = 12_000_000
+        let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        defer { dst.deallocate() }
+        func attempt(_ src: Data) -> Data? {
+            let written = src.withUnsafeBytes { r -> Int in
+                guard let base = r.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dst, capacity, base, src.count, nil, COMPRESSION_ZLIB)
+            }
+            return written > 0 ? Data(bytes: dst, count: written) : nil
+        }
+        let data = attempt(raw) ?? (raw.count > 6 ? attempt(raw.subdata(in: 2..<(raw.count - 4))) : nil)
+        guard let data, let text = String(data: data, encoding: .utf8) else { return }
+        entries = text.split(separator: "\n").compactMap { line in
+            let p = line.split(separator: "\t")
+            guard p.count == 4, let lat = Double(p[2]), let lon = Double(p[3]) else { return nil }
+            return NameEntry(name: String(p[0]), kind: String(p[1]), lat: lat, lon: lon)
+        }
+        loaded = true
+    }
+    static func normalize(_ s: String) -> String {
+        var t = s.lowercased()
+        for (a, b) in [("إ","ا"),("أ","ا"),("آ","ا"),("ة","ه"),("ى","ي"),("ؤ","و"),("ئ","ي"),("ـ","")] {
+            t = t.replacingOccurrences(of: a, with: b)
+        }
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+    func search(_ query: String, near: CLLocationCoordinate2D?) -> [NameEntry] {
+        loadIfNeeded()
+        let q = Self.normalize(query)
+        guard q.count >= 2 else { return [] }
+        var scored: [(Int, Double, NameEntry)] = []
+        for e in entries {
+            let n = Self.normalize(e.name)
+            guard n.contains(q) else { continue }
+            let rank = n.hasPrefix(q) ? 0 : (n.contains(" " + q) ? 1 : 2)
+            var dist = 0.0
+            if let near {
+                dist = CLLocation(latitude: near.latitude, longitude: near.longitude)
+                    .distance(from: CLLocation(latitude: e.lat, longitude: e.lon))
+            }
+            scored.append((rank, dist, e))
+        }
+        return scored.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.prefix(60).map { $0.2 }
+    }
+}
+
+struct NameSearchSheet: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var tracker: Tracker
+    @ObservedObject var index = NameIndex.shared
+    @ObservedObject var offline = OfflineManager.shared
+    var onDone: () -> Void
+    @State private var query = ""
+    @State private var results: [NameEntry] = []
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if !index.installed {
+                    VStack(spacing: 14) {
+                        Image(systemName: "text.magnifyingglass")
+                            .font(.system(size: 50)).foregroundColor(.orange)
+                        Text("بحث الأسماء العربية بدون نت").font(.title3.bold())
+                        Text("نزّل فهرس الأسماء مرة واحدة (نحو 1.3 ميغابايت) وابحث في أكثر من 118 ألف اسم: أماكن ودروب وأودية وقمم وعروق ومصادر مياه، بدون اتصال.")
+                            .multilineTextAlignment(.center).foregroundColor(.secondary).padding(.horizontal, 24)
+                        if index.downloading {
+                            ProgressView()
+                            Text("جارٍ تنزيل الفهرس…").font(.caption).foregroundColor(.secondary)
+                        } else {
+                            Button { index.download() } label: {
+                                Label("تنزيل فهرس الأسماء", systemImage: "arrow.down.circle.fill").font(.headline)
+                            }
+                            .buttonStyle(.borderedProminent).tint(.orange)
+                            .disabled(!offline.isOnline)
+                            if !offline.isOnline {
+                                Text("يحتاج التنزيل اتصالاً مرة واحدة.").font(.caption).foregroundColor(.red)
+                            }
+                        }
+                        if let err = index.errorText {
+                            Text(err).font(.subheadline).foregroundColor(.red)
+                        }
+                    }
+                } else {
+                    List(results) { entry in
+                        Button {
+                            onDone()
+                            store.showOnMap(coordinate: entry.coordinate)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.name).font(.headline).foregroundColor(.primary)
+                                    Text(entry.kindTitle).font(.caption).foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                if let loc = tracker.location {
+                                    Text(Fmt.distance(loc.distance(from: CLLocation(
+                                        latitude: entry.lat, longitude: entry.lon))))
+                                        .font(.caption).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .overlay {
+                        if query.count >= 2 && results.isEmpty {
+                            Text("لا نتائج لـ«\(query)»").foregroundColor(.secondary)
+                        } else if query.count < 2 {
+                            Text("اكتب اسم مكان أو درب أو وادٍ…").foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("بحث بالأسماء")
+            .searchable(text: $query, prompt: "ابحث بالعربية")
+            .onChange(of: query) { q in
+                results = index.search(q, near: tracker.location?.coordinate)
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("إغلاق") { onDone() } }
+            }
+        }
+        .presentationDetents([.large])
+    }
+}
+
 
 struct DesertNavSheet: View {
     @EnvironmentObject var store: Store
