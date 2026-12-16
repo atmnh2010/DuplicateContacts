@@ -2050,53 +2050,52 @@ struct MapScreen: View {
     }
 
     var topBar: some View {
-        HStack {
-            Text("مساري")
-                .font(.title2.bold())
-                .padding(.horizontal, 14).padding(.vertical, 7)
-                .background(.ultraThinMaterial, in: Capsule())
-            Spacer()
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text("مساري")
+                    .font(.title2.bold())
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .background(.ultraThinMaterial, in: Capsule())
+                Spacer()
+                if mapEngine == .offline {
+                    Button { desertStyle.toggle() } label: {
+                        Image(systemName: desertStyle ? "mountain.2.fill" : "mountain.2")
+                            .font(.title3).padding(9)
+                            .foregroundColor(desertStyle ? .orange : .primary)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .accessibilityLabel("النمط الصحراوي")
+                }
+                if mapEngine == .apple {
+                    Menu {
+                        ForEach(MapKind.allCases) { kind in
+                            Button { mapKindRaw = kind.rawValue } label: {
+                                Label(kind.title, systemImage: mapKind == kind ? "checkmark" : "map")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "square.3.layers.3d")
+                            .font(.title3).padding(9)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                }
+                Button { sheet = .nameSearch } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.title3).padding(9)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .accessibilityLabel("بحث بالأسماء")
+                AppearanceToggle()
+            }
             Picker("مصدر الخريطة", selection: $mapEngineRaw) {
                 ForEach(MapEngine.allCases) { engine in
                     Text(engine.title).tag(engine.rawValue)
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 150)
-            .background(.ultraThinMaterial, in: Capsule())
-            if mapEngine == .offline {
-                Button {
-                    desertStyle.toggle()
-                } label: {
-                    Image(systemName: desertStyle ? "mountain.2.fill" : "mountain.2")
-                        .font(.title3).padding(9)
-                        .foregroundColor(desertStyle ? .orange : .primary)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
-                .accessibilityLabel("النمط الصحراوي")
-            }
-            if mapEngine == .apple {
-            Menu {
-                ForEach(MapKind.allCases) { kind in
-                    Button {
-                        mapKindRaw = kind.rawValue
-                    } label: {
-                        Label(kind.title, systemImage: mapKind == kind ? "checkmark" : "map")
-                    }
-                }
-            } label: {
-                Image(systemName: "square.3.layers.3d")
-                    .font(.title3).padding(9)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            }
-            Button { sheet = .nameSearch } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.title3).padding(9)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .accessibilityLabel("بحث بالأسماء")
-            AppearanceToggle()
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
         }
     }
 
@@ -2387,6 +2386,7 @@ final class NameIndex: NSObject, ObservableObject, URLSessionDownloadDelegate {
     @Published var downloading = false
     @Published var errorText: String? = nil
     private var entries: [NameEntry] = []
+    private var normalized: [String] = []
     private var loaded = false
 
     func download() {
@@ -2426,6 +2426,7 @@ final class NameIndex: NSObject, ObservableObject, URLSessionDownloadDelegate {
             guard p.count == 4, let lat = Double(p[2]), let lon = Double(p[3]) else { return nil }
             return NameEntry(name: String(p[0]), kind: String(p[1]), lat: lat, lon: lon)
         }
+        normalized = entries.map { Self.normalize($0.name) }
         loaded = true
     }
     static func normalize(_ s: String) -> String {
@@ -2440,8 +2441,8 @@ final class NameIndex: NSObject, ObservableObject, URLSessionDownloadDelegate {
         let q = Self.normalize(query)
         guard q.count >= 2 else { return [] }
         var scored: [(Int, Double, NameEntry)] = []
-        for e in entries {
-            let n = Self.normalize(e.name)
+        for (idx, e) in entries.enumerated() {
+            let n = normalized[idx]
             guard n.contains(q) else { continue }
             let rank = n.hasPrefix(q) ? 0 : (n.contains(" " + q) ? 1 : 2)
             var dist = 0.0
@@ -2523,7 +2524,12 @@ struct NameSearchSheet: View {
             .navigationTitle("بحث بالأسماء")
             .searchable(text: $query, prompt: "ابحث بالعربية")
             .onChange(of: query) { q in
-                results = index.search(q, near: tracker.location?.coordinate)
+                let near = tracker.location?.coordinate
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.25) {
+                    guard q == query else { return }
+                    let found = index.search(q, near: near)
+                    DispatchQueue.main.async { if q == query { results = found } }
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("إغلاق") { onDone() } }
