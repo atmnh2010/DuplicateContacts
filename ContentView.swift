@@ -77,6 +77,38 @@ let surahReasons: [Int: String] = [
     112: "نزلت جواباً لمن سأل النبي ﷺ أن ينسب لهم ربه، فجاءت خالصة في التوحيد.",
 ]
 
+
+let meaningThemes: [(String, [String])] = [
+    ("الصبر", ["صبر", "صابر", "اصبر"]),
+    ("الرزق", ["رزق", "يرزق", "رزقنا"]),
+    ("الرحمة", ["رحمة", "رحيم", "رحمن", "يرحم"]),
+    ("المغفرة", ["غفر", "غفور", "استغفر", "مغفرة"]),
+    ("الجنة", ["جنة", "جنات", "فردوس"]),
+    ("النار", ["نار", "جهنم", "عذاب"]),
+    ("الصلاة", ["صلاة", "صلوا", "يقيمون الصلاة"]),
+    ("الوالدين", ["والدين", "والدي", "أمك", "برا"]),
+    ("المال والصدقة", ["صدقة", "ينفق", "زكاة", "مال"]),
+    ("الخوف والطمأنينة", ["خوف", "تحزن", "يطمئن", "سكينة"]),
+    ("التقوى", ["تقوى", "متقين", "اتقوا"]),
+    ("الشكر", ["شكر", "شاكر", "اشكروا"]),
+    ("الدعاء", ["ادعوني", "دعاء", "يدعو", "استجب"]),
+    ("الظلم والعدل", ["ظلم", "عدل", "قسط"]),
+    ("الدنيا والآخرة", ["دنيا", "آخرة", "حياة الدنيا"]),
+]
+func normalizeArabic(_ t: String) -> String {
+    var out = ""
+    for scalar in t.unicodeScalars {
+        if (0x064B...0x065F).contains(scalar.value) || (0x06D6...0x06ED).contains(scalar.value)
+            || scalar.value == 0x0670 || scalar.value == 0x0640 { continue }
+        var ch = Character(scalar)
+        if ch == "ٱ" || ch == "إ" || ch == "أ" || ch == "آ" { ch = "ا" }
+        if ch == "ى" { ch = "ي" }
+        if ch == "ة" { ch = "ه" }
+        out.append(ch)
+    }
+    return out
+}
+
 let gold = Color(red: 0.72, green: 0.55, blue: 0.18)
 let emerald = Color(red: 0.03, green: 0.42, blue: 0.30)
 
@@ -183,8 +215,25 @@ struct HomeView: View {
 struct SurahListView: View {
     @EnvironmentObject var store: QuranStore
     @State private var query = ""
+    @State private var mode = 0
     @AppStorage("completedSurahs") private var completedRaw = ""
     var completed: Set<Int> { Set(completedRaw.split(separator: ",").compactMap { Int($0) }) }
+    var meaningResults: [(Surah, Verse)] {
+        let q = normalizeArabic(query.trimmingCharacters(in: .whitespaces))
+        guard q.count >= 2 else { return [] }
+        var terms = [q]
+        for (theme, words) in meaningThemes where normalizeArabic(theme).contains(q) || q.contains(normalizeArabic(theme)) {
+            terms += words.map(normalizeArabic)
+        }
+        var out: [(Surah, Verse)] = []
+        for s in store.surahs {
+            for v in s.verses where terms.contains(where: { normalizeArabic(v.text).contains($0) }) {
+                out.append((s, v))
+                if out.count >= 120 { return out }
+            }
+        }
+        return out
+    }
     var filtered: [Surah] {
         query.isEmpty ? store.surahs : store.surahs.filter {
             $0.name.contains(query) || "\($0.id)" == query
@@ -192,6 +241,44 @@ struct SurahListView: View {
     }
     var body: some View {
         NavigationStack {
+            VStack(spacing: 0) {
+                Picker("طريقة البحث", selection: $mode) {
+                    Text("بحث عن سورة").tag(0)
+                    Text("بحث بالمعنى").tag(1)
+                }.pickerStyle(.segmented).padding(.horizontal).padding(.top, 8)
+                if mode == 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(meaningThemes, id: \.0) { theme in
+                                Button(theme.0) { query = theme.0 }
+                                    .font(.subheadline.bold()).padding(.horizontal, 14).padding(.vertical, 8)
+                                    .background(query == theme.0 ? emerald : Color(.secondarySystemBackground),
+                                                in: Capsule())
+                                    .foregroundColor(query == theme.0 ? .white : emerald)
+                            }
+                        }.padding(.horizontal).padding(.vertical, 10)
+                    }
+                    if query.count < 2 {
+                        Spacer()
+                        Text("اكتب كلمة أو اختر موضوعاً: الصبر، الرزق، الرحمة…")
+                            .foregroundColor(.secondary).multilineTextAlignment(.center).padding()
+                        Spacer()
+                    } else if meaningResults.isEmpty {
+                        Spacer()
+                        Text("لا نتائج لـ«\(query)»").foregroundColor(.secondary)
+                        Spacer()
+                    } else {
+                        List(Array(meaningResults.enumerated()), id: \.offset) { _, pair in
+                            NavigationLink { ReaderView(surah: pair.0) } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(pair.1.text).font(mushafFont(24)).lineSpacing(8)
+                                    Text("سورة \(pair.0.name) • الآية \(pair.1.id)")
+                                        .font(.caption).foregroundColor(gold)
+                                }.padding(.vertical, 4)
+                            }
+                        }.listStyle(.plain)
+                    }
+                } else {
             List(filtered) { s in
                 NavigationLink { ReaderView(surah: s) } label: {
                     HStack(spacing: 14) {
@@ -210,7 +297,9 @@ struct SurahListView: View {
                     }.padding(.vertical, 4)
                 }
             }
-            .searchable(text: $query, prompt: "ابحث عن سورة")
+                }
+            }
+            .searchable(text: $query, prompt: mode == 1 ? "ابحث بالمعنى أو كلمة" : "ابحث عن سورة")
             .navigationTitle("فهرس السور")
             .toolbar { ToolbarItem(placement: .topBarLeading) { AppearanceToggle() } }
         }
@@ -223,6 +312,8 @@ struct ReaderView: View {
     @AppStorage("lastSurah") private var lastSurah = 1
     @AppStorage("completedSurahs") private var completedRaw = ""
     @State private var shareText: String? = nil
+    @State private var selectedVerse: Verse? = nil
+    @State private var shareImage: UIImage? = nil
     @State private var sessionStart: Date? = nil
     @State private var memorize = false
     @State private var revealed: Set<Int> = []
@@ -271,9 +362,7 @@ struct ReaderView: View {
                     }
                     .padding(.vertical, 6)
                     .contentShape(Rectangle())
-                    .onLongPressGesture {
-                        shareText = "\(v.text)\n﴿\(surah.name): \(v.id)﴾"
-                    }
+                    .onLongPressGesture { selectedVerse = v }
                     Divider()
                 }
                 HStack(spacing: 12) {
@@ -309,7 +398,7 @@ struct ReaderView: View {
                         .background(emerald, in: RoundedRectangle(cornerRadius: 18))
                         .foregroundColor(.white)
                 }
-                Text("اضغط مطولاً على أي آية لمشاركتها").font(.caption).foregroundColor(.secondary)
+                Text("اضغط مطولاً على أي آية لمشاركتها كنص أو بطاقة صورة أو ملصق واتساب").font(.caption).foregroundColor(.secondary)
                 Text("الحقوق محفوظة أبوتركي").font(.caption).foregroundColor(.secondary)
             }.padding()
         }
@@ -322,6 +411,30 @@ struct ReaderView: View {
                 Slider(value: $fontSize, in: 20...44)
                 Button { fontSize = min(44, fontSize + 2) } label: { Image(systemName: "textformat.size.larger") }
             }
+        }
+        .confirmationDialog("الآية \(selectedVerse?.id ?? 0) من سورة \(surah.name)",
+                            isPresented: Binding(get: { selectedVerse != nil },
+                                                 set: { if !$0 { selectedVerse = nil } })) {
+            Button("مشاركة كنص") {
+                if let v = selectedVerse { shareText = "\(v.text)\n﴿\(surah.name): \(v.id)﴾" }
+                selectedVerse = nil
+            }
+            Button("تصدير كبطاقة صورة") {
+                if let v = selectedVerse {
+                    shareImage = renderAyahImage(surahName: surah.name, text: v.text, number: v.id, sticker: false)
+                }
+                selectedVerse = nil
+            }
+            Button("تصدير كملصق واتساب") {
+                if let v = selectedVerse {
+                    shareImage = renderAyahImage(surahName: surah.name, text: v.text, number: v.id, sticker: true)
+                }
+                selectedVerse = nil
+            }
+            Button("إلغاء", role: .cancel) { selectedVerse = nil }
+        }
+        .sheet(isPresented: Binding(get: { shareImage != nil }, set: { if !$0 { shareImage = nil } })) {
+            if let img = shareImage { ImageShareSheet(image: img) }
         }
         .sheet(item: Binding(get: { shareText.map { ShareItem(text: $0) } },
                              set: { shareText = $0?.text })) { item in
@@ -344,6 +457,58 @@ struct ReaderView: View {
             }
         }
     }
+}
+
+
+struct AyahCardView: View {
+    var surahName: String
+    var ayahText: String
+    var ayahNumber: Int
+    var sticker: Bool
+    var body: some View {
+        ZStack {
+            if !sticker {
+                LinearGradient(colors: [emerald, Color(red: 0.02, green: 0.22, blue: 0.17)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            VStack(spacing: 18) {
+                Text("سورة \(surahName)").font(thuluth(sticker ? 44 : 40))
+                    .foregroundColor(sticker ? emerald : gold)
+                Text(ayahText).font(mushafFont(sticker ? 40 : 36))
+                    .foregroundColor(sticker ? .black : .white)
+                    .multilineTextAlignment(.center).lineSpacing(12)
+                Text("﴿\(surahName): \(ayahNumber)﴾")
+                    .font(.headline).foregroundColor(sticker ? gold : gold)
+                if !sticker {
+                    Text("الحقوق محفوظة أبوتركي").font(.caption).foregroundColor(.white.opacity(0.75))
+                }
+            }.padding(sticker ? 28 : 36)
+            if sticker {
+                RoundedRectangle(cornerRadius: 48).stroke(gold, lineWidth: 6).padding(10)
+            } else {
+                RoundedRectangle(cornerRadius: 36).stroke(gold, lineWidth: 2).padding(16)
+            }
+        }
+        .frame(width: sticker ? 512 : 540, height: sticker ? 512 : 540)
+        .background(sticker ? Color.clear : Color.black)
+    }
+}
+
+@MainActor
+func renderAyahImage(surahName: String, text: String, number: Int, sticker: Bool) -> UIImage? {
+    let renderer = ImageRenderer(content: AyahCardView(
+        surahName: surahName, ayahText: text, ayahNumber: number, sticker: sticker))
+    renderer.scale = sticker ? 1 : 2
+    renderer.isOpaque = !sticker
+    return renderer.uiImage
+}
+
+struct ImageShareSheet: UIViewControllerRepresentable {
+    var image: UIImage
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [image], applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) { }
 }
 
 struct ShareItem: Identifiable { var id = UUID(); var text: String }
