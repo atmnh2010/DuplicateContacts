@@ -20,19 +20,20 @@ targets:
       - Assets.xcassets
       - quran.json
       - LaylaThuluth.ttf
+      - DigitalKhatt-NewV2.otf
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: مصحفي
-        CFBundleShortVersionString: "1.1"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "1.2"
+        CFBundleVersion: "3"
         UILaunchScreen:
           UIColorName: AccentColor
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.mushaf
-        MARKETING_VERSION: "1.1"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "1.2"
+        CURRENT_PROJECT_VERSION: "3"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: "NO"

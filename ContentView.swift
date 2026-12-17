@@ -28,11 +28,14 @@ final class QuranStore: ObservableObject {
 }
 
 func registerThuluth() {
-    if let url = Bundle.main.url(forResource: "LaylaThuluth", withExtension: "ttf") {
-        CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+    for (name, ext) in [("LaylaThuluth", "ttf"), ("DigitalKhatt-NewV2", "otf")] {
+        if let url = Bundle.main.url(forResource: name, withExtension: ext) {
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        }
     }
 }
 func thuluth(_ size: CGFloat) -> Font { .custom("LaylaThuluth", size: size) }
+func mushafFont(_ size: CGFloat) -> Font { .custom("DigitalKhatt-NewV2", size: size) }
 
 let gold = Color(red: 0.72, green: 0.55, blue: 0.18)
 let emerald = Color(red: 0.03, green: 0.42, blue: 0.30)
@@ -80,7 +83,7 @@ struct HomeView: View {
                             if let (s, v) = store.dailyAyah {
                                 Divider().background(gold)
                                 Text("آية اليوم").font(.caption.bold()).foregroundColor(gold)
-                                Text(v.text).font(.system(size: 24)).foregroundColor(.white)
+                                Text(v.text).font(mushafFont(28)).foregroundColor(.white)
                                     .multilineTextAlignment(.center).lineSpacing(8)
                                 Text("\(s.name) • الآية \(v.id)").font(.caption).foregroundColor(.white.opacity(0.8))
                             }
@@ -191,11 +194,11 @@ struct ReaderView: View {
                 .background(RoundedRectangle(cornerRadius: 22).stroke(gold, lineWidth: 1.5))
                 if surah.id != 1 && surah.id != 9 {
                     Text("بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ")
-                        .font(.system(size: fontSize)).foregroundColor(gold)
+                        .font(mushafFont(fontSize)).foregroundColor(gold)
                 }
                 ForEach(surah.verses) { v in
                     HStack(alignment: .top, spacing: 10) {
-                        Text(v.text).font(.system(size: fontSize)).lineSpacing(12)
+                        Text(v.text).font(mushafFont(fontSize)).lineSpacing(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         ZStack {
                             Circle().stroke(gold, lineWidth: 1.2).frame(width: 36, height: 36)
