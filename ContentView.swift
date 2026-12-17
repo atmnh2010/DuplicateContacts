@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreText
 
 struct Verse: Codable, Identifiable { var id: Int; var text: String }
 struct Surah: Codable, Identifiable {
@@ -11,6 +12,7 @@ struct Surah: Codable, Identifiable {
 final class QuranStore: ObservableObject {
     @Published var surahs: [Surah] = []
     init() {
+        registerThuluth()
         if let url = Bundle.main.url(forResource: "quran", withExtension: "json"),
            let data = try? Data(contentsOf: url),
            let decoded = try? JSONDecoder().decode([Surah].self, from: data) {
@@ -24,6 +26,13 @@ final class QuranStore: ObservableObject {
         return flat[(day * 37) % flat.count]
     }
 }
+
+func registerThuluth() {
+    if let url = Bundle.main.url(forResource: "LaylaThuluth", withExtension: "ttf") {
+        CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+    }
+}
+func thuluth(_ size: CGFloat) -> Font { .custom("LaylaThuluth", size: size) }
 
 let gold = Color(red: 0.72, green: 0.55, blue: 0.18)
 let emerald = Color(red: 0.03, green: 0.42, blue: 0.30)
@@ -66,7 +75,7 @@ struct HomeView: View {
                             .fill(LinearGradient(colors: [emerald, Color(red: 0.02, green: 0.25, blue: 0.20)],
                                                  startPoint: .topLeading, endPoint: .bottomTrailing))
                         VStack(spacing: 10) {
-                            Text("مصحفي").font(.system(size: 40, weight: .bold)).foregroundColor(.white)
+                            Text("مصحفي").font(thuluth(46)).foregroundColor(.white)
                             Text("القرآن الكريم كاملاً بدون نت").foregroundColor(.white.opacity(0.85))
                             if let (s, v) = store.dailyAyah {
                                 Divider().background(gold)
@@ -110,7 +119,7 @@ struct HomeView: View {
                             if let s = store.surahs.first(where: { $0.id == id }) {
                                 NavigationLink { ReaderView(surah: s) } label: {
                                     VStack(spacing: 6) {
-                                        Text(s.name).font(.title2.bold()).foregroundColor(emerald)
+                                        Text(s.name).font(thuluth(34)).foregroundColor(emerald)
                                         Text("\(s.total_verses) آية • \(s.typeAr)").font(.caption).foregroundColor(.secondary)
                                     }.frame(maxWidth: .infinity).padding(.vertical, 20)
                                         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
@@ -147,7 +156,7 @@ struct SurahListView: View {
                             Text("\(s.id)").font(.subheadline.bold()).foregroundColor(emerald)
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("سورة \(s.name)").font(.headline)
+                            Text("سورة \(s.name)").font(thuluth(30))
                             Text("\(s.typeAr) • \(s.total_verses) آية").font(.caption).foregroundColor(.secondary)
                         }
                         Spacer()
@@ -175,7 +184,7 @@ struct ReaderView: View {
         ScrollView {
             VStack(spacing: 16) {
                 VStack(spacing: 4) {
-                    Text("سورة \(surah.name)").font(.system(size: 34, weight: .bold)).foregroundColor(emerald)
+                    Text("سورة \(surah.name)").font(thuluth(48)).foregroundColor(emerald)
                     Text("\(surah.typeAr) • \(surah.total_verses) آية").font(.caption).foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity).padding()
