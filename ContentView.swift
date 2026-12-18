@@ -539,7 +539,7 @@ import WebP
 func webpData(from image: UIImage) -> Data? {
     for quality in [90.0, 80.0, 70.0, 60.0, 50.0] {
         if let data = try? WebPEncoder().encode(
-            image, config: .preset(.picture, quality: quality)),
+            image, config: .preset(.picture, quality: Float(quality))),
            data.count < 100_000 {
             return data
         }
