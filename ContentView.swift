@@ -231,8 +231,7 @@ struct HomeView: View {
                             }
                         }
                     }
-                    Text("7md").font(.caption).foregroundColor(.secondary).padding(.top, 6)
-                }.padding()
+                                    }.padding()
             }
             .navigationTitle("مصحفي")
             .toolbar { ToolbarItem(placement: .topBarLeading) { AppearanceToggle() } }
@@ -428,8 +427,7 @@ struct ReaderView: View {
                         .foregroundColor(.white)
                 }
                 Text("اضغط مطولاً على أي آية لمشاركتها كنص أو بطاقة صورة أو ملصق واتساب").font(.caption).foregroundColor(.secondary)
-                Text("7md").font(.caption).foregroundColor(.secondary)
-            }.padding()
+                            }.padding()
         }
         .navigationTitle(surah.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -498,23 +496,25 @@ struct AyahCardView: View {
                 Color.black.opacity(0.25)
             }
             VStack(spacing: 18) {
-                Text("سورة \(surahName)").font(thuluth(sticker ? 44 : 40))
-                    .foregroundColor(sticker ? theme : gold)
-                    .shadow(color: sticker ? .white : .clear, radius: sticker ? 6 : 0)
-                Text(ayahText).font(mushafFont(sticker ? 40 : 36))
+                if !sticker {
+                    Text("سورة \(surahName)").font(thuluth(40)).foregroundColor(gold)
+                }
+                Spacer(minLength: 0)
+                Text(ayahText).font(mushafFont(sticker ? 44 : 36))
                     .foregroundColor(sticker ? theme : .white)
                     .multilineTextAlignment(.center).lineSpacing(12)
-                    .shadow(color: sticker ? .white : .clear, radius: sticker ? 6 : 0)
-                    .shadow(color: sticker ? .white : .clear, radius: sticker ? 6 : 0)
-                Text("﴿\(surahName): \(ayahNumber)﴾")
-                    .font(.headline).foregroundColor(sticker ? gold : gold)
-                if !sticker {
-                    Text("7md").font(.caption).foregroundColor(.white.opacity(0.75))
-                }
-            }.padding(sticker ? 28 : 36)
-            if sticker {
-                RoundedRectangle(cornerRadius: 48).stroke(gold, lineWidth: 6).padding(10)
-            } else {
+                    .shadow(color: sticker ? .white.opacity(0.9) : .clear,
+                            radius: sticker ? 5 : 0)
+                    .shadow(color: sticker ? .white.opacity(0.9) : .clear,
+                            radius: sticker ? 5 : 0)
+                Spacer(minLength: 0)
+                Text("\(surahName): \(ayahNumber)")
+                    .font(.headline)
+                    .foregroundColor(sticker ? theme : gold)
+                    .shadow(color: sticker ? .white.opacity(0.9) : .clear,
+                            radius: sticker ? 4 : 0)
+            }.padding(sticker ? 30 : 36)
+            if !sticker {
                 RoundedRectangle(cornerRadius: 36).stroke(gold, lineWidth: 2).padding(16)
             }
         }
@@ -534,21 +534,26 @@ func renderAyahImage(surahName: String, text: String, number: Int, sticker: Bool
 }
 
 
-import ImageIO
-import UniformTypeIdentifiers
+import WebP
 
 func webpData(from image: UIImage) -> Data? {
-    guard let cg = image.cgImage else { return nil }
-    for quality in [0.85, 0.7, 0.55, 0.4, 0.3] {
-        let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(
-            data, UTType.webP.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(dest, cg,
-            [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { return nil }
-        if data.length < 100_000 { return data as Data }
+    for quality in [90.0, 80.0, 70.0, 60.0, 50.0] {
+        if let data = try? WebPEncoder().encode(
+            image, config: .preset(.picture, quality: quality)),
+           data.count < 100_000 {
+            return data
+        }
     }
     return nil
+}
+
+func resized(_ image: UIImage, to size: CGSize) -> UIImage {
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    format.opaque = false
+    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+        image.draw(in: CGRect(origin: .zero, size: size))
+    }
 }
 
 @MainActor
@@ -562,16 +567,14 @@ func sendWhatsAppSticker(surahName: String, text: String, number: Int, theme: Co
               let data = webpData(from: img) else { return false }
         stickers.append(["image_data": data.base64EncodedString(), "emojis": ["📖"]])
     }
-    let trayRenderer = ImageRenderer(content: AyahCardView(
-        surahName: surahName, ayahText: text, ayahNumber: number, sticker: false, theme: theme)
-        .frame(width: 96, height: 96))
-    trayRenderer.scale = 1
-    guard let tray = trayRenderer.uiImage, let trayData = tray.pngData(),
-          trayData.count < 50_000 else { return false }
+    guard let trayFull = renderAyahImage(surahName: surahName, text: text, number: number,
+                                         sticker: false, theme: theme) else { return false }
+    let tray = resized(trayFull, to: CGSize(width: 96, height: 96))
+    guard let trayData = tray.pngData(), trayData.count < 50_000 else { return false }
     let pack: [String: Any] = [
         "identifier": "mushafi-\(number)-\(Int(Date().timeIntervalSince1970))",
         "name": "مصحفي",
-        "publisher": "7md",
+        "publisher": "Mushafi",
         "tray_image": trayData.base64EncodedString(),
         "publisher_website": "",
         "privacy_policy_website": "",
@@ -636,8 +639,7 @@ struct ExportAyahSheet: View {
                             .background(gold.opacity(0.2), in: RoundedRectangle(cornerRadius: 18))
                             .foregroundColor(gold)
                     }
-                    Text("7md").font(.caption).foregroundColor(.secondary)
-                }.padding()
+                                    }.padding()
             }
             .navigationTitle("تصدير الآية")
             .toolbar { ToolbarItem(placement: .topBarLeading) {
@@ -708,8 +710,7 @@ struct KhatmahView: View {
                     }
                     Text("علّم كل سورة تتمها من صفحة القراءة وسيتقدم شريط ختمتك")
                         .font(.caption).foregroundColor(.secondary)
-                    Text("7md").font(.caption).foregroundColor(.secondary)
-                }.padding()
+                                    }.padding()
             }
             .navigationTitle("ختمتي")
             .toolbar { ToolbarItem(placement: .topBarLeading) { AppearanceToggle() } }
@@ -760,8 +761,7 @@ struct TasbihView: View {
                 Button(role: .destructive) { count = 0 } label: {
                     Label("تصفير", systemImage: "arrow.counterclockwise")
                 }
-                Text("7md").font(.caption).foregroundColor(.secondary)
-            }.padding()
+                            }.padding()
             .navigationTitle("المسبحة")
             .toolbar { ToolbarItem(placement: .topBarLeading) { AppearanceToggle() } }
             .onChange(of: dhikr) { _ in count = 0 }
@@ -806,8 +806,7 @@ struct StatsView: View {
                     }
                     Text("تُحسب أيامك ودقائقك تلقائياً كل ما فتحت سورة وقرأت، وعلّم السور التي تتمها من صفحة القراءة.")
                         .font(.caption).foregroundColor(.secondary).multilineTextAlignment(.center)
-                    Text("7md").font(.caption).foregroundColor(.secondary)
-                }.padding()
+                                    }.padding()
             }
             .navigationTitle("إحصائياتي")
             .toolbar { ToolbarItem(placement: .topBarLeading) { AppearanceToggle() } }
