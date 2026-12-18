@@ -13,7 +13,7 @@ settings:
 packages:
   WebP:
     url: https://github.com/ainame/Swift-WebP
-    from: 0.7.0
+    exactVersion: 0.5.0
 
 targets:
   DuplicateContacts:
