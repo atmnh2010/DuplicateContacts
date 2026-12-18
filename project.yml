@@ -26,14 +26,14 @@ targets:
       properties:
         CFBundleDisplayName: مصحفي
         CFBundleShortVersionString: "1.4"
-        CFBundleVersion: "5"
+        CFBundleVersion: "6"
         UILaunchScreen:
           UIColorName: AccentColor
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.mushaf
         MARKETING_VERSION: "1.4"
-        CURRENT_PROJECT_VERSION: "5"
+        CURRENT_PROJECT_VERSION: "6"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: "NO"

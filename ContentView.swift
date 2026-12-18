@@ -203,7 +203,7 @@ struct HomeView: View {
                             }
                         }
                     }
-                    Text("الحقوق محفوظة أبوتركي").font(.caption).foregroundColor(.secondary).padding(.top, 6)
+                    Text("7md").font(.caption).foregroundColor(.secondary).padding(.top, 6)
                 }.padding()
             }
             .navigationTitle("مصحفي")
@@ -399,7 +399,7 @@ struct ReaderView: View {
                         .foregroundColor(.white)
                 }
                 Text("اضغط مطولاً على أي آية لمشاركتها كنص أو بطاقة صورة أو ملصق واتساب").font(.caption).foregroundColor(.secondary)
-                Text("الحقوق محفوظة أبوتركي").font(.caption).foregroundColor(.secondary)
+                Text("7md").font(.caption).foregroundColor(.secondary)
             }.padding()
         }
         .navigationTitle(surah.name)
@@ -480,7 +480,7 @@ struct AyahCardView: View {
                 Text("﴿\(surahName): \(ayahNumber)﴾")
                     .font(.headline).foregroundColor(sticker ? gold : gold)
                 if !sticker {
-                    Text("الحقوق محفوظة أبوتركي").font(.caption).foregroundColor(.white.opacity(0.75))
+                    Text("7md").font(.caption).foregroundColor(.white.opacity(0.75))
                 }
             }.padding(sticker ? 28 : 36)
             if sticker {
@@ -560,7 +560,7 @@ struct KhatmahView: View {
                     }
                     Text("علّم كل سورة تتمها من صفحة القراءة وسيتقدم شريط ختمتك")
                         .font(.caption).foregroundColor(.secondary)
-                    Text("الحقوق محفوظة أبوتركي").font(.caption).foregroundColor(.secondary)
+                    Text("7md").font(.caption).foregroundColor(.secondary)
                 }.padding()
             }
             .navigationTitle("ختمتي")
@@ -612,7 +612,7 @@ struct TasbihView: View {
                 Button(role: .destructive) { count = 0 } label: {
                     Label("تصفير", systemImage: "arrow.counterclockwise")
                 }
-                Text("الحقوق محفوظة أبوتركي").font(.caption).foregroundColor(.secondary)
+                Text("7md").font(.caption).foregroundColor(.secondary)
             }.padding()
             .navigationTitle("المسبحة")
             .toolbar { ToolbarItem(placement: .topBarLeading) { AppearanceToggle() } }
@@ -658,7 +658,7 @@ struct StatsView: View {
                     }
                     Text("تُحسب أيامك ودقائقك تلقائياً كل ما فتحت سورة وقرأت، وعلّم السور التي تتمها من صفحة القراءة.")
                         .font(.caption).foregroundColor(.secondary).multilineTextAlignment(.center)
-                    Text("الحقوق محفوظة أبوتركي").font(.caption).foregroundColor(.secondary)
+                    Text("7md").font(.caption).foregroundColor(.secondary)
                 }.padding()
             }
             .navigationTitle("إحصائياتي")
