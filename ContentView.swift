@@ -425,9 +425,12 @@ struct ReaderView: View {
                 }
                 selectedVerse = nil
             }
-            Button("تصدير كملصق واتساب") {
+            Button("إضافة كملصق واتساب") {
                 if let v = selectedVerse {
-                    shareImage = renderAyahImage(surahName: surah.name, text: v.text, number: v.id, sticker: true)
+                    let ok = sendWhatsAppSticker(surahName: surah.name, text: v.text, number: v.id)
+                    if !ok {
+                        shareImage = renderAyahImage(surahName: surah.name, text: v.text, number: v.id, sticker: true)
+                    }
                 }
                 selectedVerse = nil
             }
@@ -474,9 +477,12 @@ struct AyahCardView: View {
             VStack(spacing: 18) {
                 Text("سورة \(surahName)").font(thuluth(sticker ? 44 : 40))
                     .foregroundColor(sticker ? emerald : gold)
+                    .shadow(color: sticker ? .white : .clear, radius: sticker ? 6 : 0)
                 Text(ayahText).font(mushafFont(sticker ? 40 : 36))
                     .foregroundColor(sticker ? .black : .white)
                     .multilineTextAlignment(.center).lineSpacing(12)
+                    .shadow(color: sticker ? .white : .clear, radius: sticker ? 6 : 0)
+                    .shadow(color: sticker ? .white : .clear, radius: sticker ? 6 : 0)
                 Text("﴿\(surahName): \(ayahNumber)﴾")
                     .font(.headline).foregroundColor(sticker ? gold : gold)
                 if !sticker {
@@ -501,6 +507,52 @@ func renderAyahImage(surahName: String, text: String, number: Int, sticker: Bool
     renderer.scale = sticker ? 1 : 2
     renderer.isOpaque = !sticker
     return renderer.uiImage
+}
+
+
+import ImageIO
+import UniformTypeIdentifiers
+
+func webpData(from image: UIImage) -> Data? {
+    guard let cg = image.cgImage else { return nil }
+    let data = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(
+        data, UTType.webP.identifier as CFString, 1, nil) else { return nil }
+    CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+    guard CGImageDestinationFinalize(dest) else { return nil }
+    return data as Data
+}
+
+@MainActor
+func sendWhatsAppSticker(surahName: String, text: String, number: Int) -> Bool {
+    guard let sticker = renderAyahImage(surahName: surahName, text: text, number: number, sticker: true),
+          let stickerData = webpData(from: sticker) ?? sticker.pngData() else { return false }
+    let trayRenderer = ImageRenderer(content: AyahCardView(
+        surahName: surahName, ayahText: text, ayahNumber: number, sticker: false)
+        .frame(width: 96, height: 96))
+    trayRenderer.scale = 1
+    guard let tray = trayRenderer.uiImage, let trayData = tray.pngData() else { return false }
+    let pack: [String: Any] = [
+        "identifier": "mushafi-\(surahName)-\(number)",
+        "name": "مصحفي",
+        "publisher": "7md",
+        "tray_image": trayData.base64EncodedString(),
+        "publisher_website": "",
+        "privacy_policy_website": "",
+        "license_agreement_website": "",
+        "stickers": [[
+            "image_data": stickerData.base64EncodedString(),
+            "emojis": ["📖"]
+        ]]
+    ]
+    guard let json = try? JSONSerialization.data(withJSONObject: pack) else { return false }
+    UIPasteboard.general.setItems(
+        [["net.whatsapp.third-party.sticker-pack": json]],
+        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)])
+    guard let url = URL(string: "whatsapp://stickerPack"),
+          UIApplication.shared.canOpenURL(url) else { return false }
+    UIApplication.shared.open(url)
+    return true
 }
 
 struct ImageShareSheet: UIViewControllerRepresentable {
