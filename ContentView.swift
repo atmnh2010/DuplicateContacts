@@ -109,6 +109,34 @@ func normalizeArabic(_ t: String) -> String {
     return out
 }
 
+
+let exportColors: [(String, Color)] = [
+    ("زمردي", Color(red: 0.0, green: 0.45, blue: 0.35)),
+    ("ذهبي", Color(red: 0.72, green: 0.53, blue: 0.04)),
+    ("كحلي", Color(red: 0.05, green: 0.15, blue: 0.40)),
+    ("عنابي", Color(red: 0.45, green: 0.05, blue: 0.15)),
+    ("بنفسجي", Color(red: 0.35, green: 0.10, blue: 0.55)),
+    ("فيروزي", Color(red: 0.0, green: 0.55, blue: 0.60)),
+    ("برتقالي", Color(red: 0.90, green: 0.45, blue: 0.05)),
+    ("وردي", Color(red: 0.85, green: 0.25, blue: 0.45)),
+    ("بني", Color(red: 0.40, green: 0.25, blue: 0.12)),
+    ("رمادي", Color(red: 0.35, green: 0.38, blue: 0.42)),
+    ("أسود", Color.black),
+    ("أبيض", Color(red: 0.95, green: 0.93, blue: 0.88)),
+    ("زيتي", Color(red: 0.35, green: 0.45, blue: 0.15)),
+    ("سماوي", Color(red: 0.20, green: 0.55, blue: 0.90)),
+    ("أحمر", Color(red: 0.75, green: 0.10, blue: 0.10)),
+    ("أخضر فاتح", Color(red: 0.25, green: 0.70, blue: 0.30)),
+    ("خزامي", Color(red: 0.55, green: 0.45, blue: 0.85)),
+    ("نحاسي", Color(red: 0.70, green: 0.38, blue: 0.20)),
+    ("فضي", Color(red: 0.65, green: 0.68, blue: 0.72)),
+    ("رملـي", Color(red: 0.80, green: 0.68, blue: 0.45)),
+    ("ليلي", Color(red: 0.08, green: 0.10, blue: 0.25)),
+    ("مرجاني", Color(red: 0.95, green: 0.45, blue: 0.40)),
+    ("نعناعي", Color(red: 0.45, green: 0.85, blue: 0.65)),
+    ("خردلي", Color(red: 0.85, green: 0.70, blue: 0.10)),
+]
+
 let gold = Color(red: 0.72, green: 0.55, blue: 0.18)
 let emerald = Color(red: 0.03, green: 0.42, blue: 0.30)
 
@@ -314,6 +342,7 @@ struct ReaderView: View {
     @State private var shareText: String? = nil
     @State private var selectedVerse: Verse? = nil
     @State private var shareImage: UIImage? = nil
+    @State private var exportVerse: Verse? = nil
     @State private var sessionStart: Date? = nil
     @State private var memorize = false
     @State private var revealed: Set<Int> = []
@@ -419,25 +448,17 @@ struct ReaderView: View {
                 if let v = selectedVerse { shareText = "\(v.text)\n﴿\(surah.name): \(v.id)﴾" }
                 selectedVerse = nil
             }
-            Button("تصدير كبطاقة صورة") {
-                if let v = selectedVerse {
-                    shareImage = renderAyahImage(surahName: surah.name, text: v.text, number: v.id, sticker: false)
-                }
-                selectedVerse = nil
-            }
-            Button("إضافة كملصق واتساب") {
-                if let v = selectedVerse {
-                    let ok = sendWhatsAppSticker(surahName: surah.name, text: v.text, number: v.id)
-                    if !ok {
-                        shareImage = renderAyahImage(surahName: surah.name, text: v.text, number: v.id, sticker: true)
-                    }
-                }
+            Button("تصدير صورة أو ملصق واتساب واختيار اللون") {
+                exportVerse = selectedVerse
                 selectedVerse = nil
             }
             Button("إلغاء", role: .cancel) { selectedVerse = nil }
         }
         .sheet(isPresented: Binding(get: { shareImage != nil }, set: { if !$0 { shareImage = nil } })) {
             if let img = shareImage { ImageShareSheet(image: img) }
+        }
+        .sheet(item: $exportVerse) { v in
+            ExportAyahSheet(surahName: surah.name, verse: v)
         }
         .sheet(item: Binding(get: { shareText.map { ShareItem(text: $0) } },
                              set: { shareText = $0?.text })) { item in
@@ -468,18 +489,20 @@ struct AyahCardView: View {
     var ayahText: String
     var ayahNumber: Int
     var sticker: Bool
+    var theme: Color = emerald
     var body: some View {
         ZStack {
             if !sticker {
-                LinearGradient(colors: [emerald, Color(red: 0.02, green: 0.22, blue: 0.17)],
+                LinearGradient(colors: [theme, theme.opacity(0.55)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
+                Color.black.opacity(0.25)
             }
             VStack(spacing: 18) {
                 Text("سورة \(surahName)").font(thuluth(sticker ? 44 : 40))
-                    .foregroundColor(sticker ? emerald : gold)
+                    .foregroundColor(sticker ? theme : gold)
                     .shadow(color: sticker ? .white : .clear, radius: sticker ? 6 : 0)
                 Text(ayahText).font(mushafFont(sticker ? 40 : 36))
-                    .foregroundColor(sticker ? .black : .white)
+                    .foregroundColor(sticker ? theme : .white)
                     .multilineTextAlignment(.center).lineSpacing(12)
                     .shadow(color: sticker ? .white : .clear, radius: sticker ? 6 : 0)
                     .shadow(color: sticker ? .white : .clear, radius: sticker ? 6 : 0)
@@ -501,9 +524,10 @@ struct AyahCardView: View {
 }
 
 @MainActor
-func renderAyahImage(surahName: String, text: String, number: Int, sticker: Bool) -> UIImage? {
+func renderAyahImage(surahName: String, text: String, number: Int, sticker: Bool,
+                     theme: Color = emerald) -> UIImage? {
     let renderer = ImageRenderer(content: AyahCardView(
-        surahName: surahName, ayahText: text, ayahNumber: number, sticker: sticker))
+        surahName: surahName, ayahText: text, ayahNumber: number, sticker: sticker, theme: theme))
     renderer.scale = sticker ? 1 : 2
     renderer.isOpaque = !sticker
     return renderer.uiImage
@@ -515,35 +539,44 @@ import UniformTypeIdentifiers
 
 func webpData(from image: UIImage) -> Data? {
     guard let cg = image.cgImage else { return nil }
-    let data = NSMutableData()
-    guard let dest = CGImageDestinationCreateWithData(
-        data, UTType.webP.identifier as CFString, 1, nil) else { return nil }
-    CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-    guard CGImageDestinationFinalize(dest) else { return nil }
-    return data as Data
+    for quality in [0.85, 0.7, 0.55, 0.4, 0.3] {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data, UTType.webP.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, cg,
+            [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        if data.length < 100_000 { return data as Data }
+    }
+    return nil
 }
 
 @MainActor
-func sendWhatsAppSticker(surahName: String, text: String, number: Int) -> Bool {
-    guard let sticker = renderAyahImage(surahName: surahName, text: text, number: number, sticker: true),
-          let stickerData = webpData(from: sticker) ?? sticker.pngData() else { return false }
+func sendWhatsAppSticker(surahName: String, text: String, number: Int, theme: Color) -> Bool {
+    // واتساب يشترط من 3 إلى 30 ملصقاً في الحزمة، فنرسل الآية بثلاثة ألوان
+    let themes = [theme, emerald, gold]
+    var stickers: [[String: Any]] = []
+    for t in themes {
+        guard let img = renderAyahImage(surahName: surahName, text: text, number: number,
+                                        sticker: true, theme: t),
+              let data = webpData(from: img) else { return false }
+        stickers.append(["image_data": data.base64EncodedString(), "emojis": ["📖"]])
+    }
     let trayRenderer = ImageRenderer(content: AyahCardView(
-        surahName: surahName, ayahText: text, ayahNumber: number, sticker: false)
+        surahName: surahName, ayahText: text, ayahNumber: number, sticker: false, theme: theme)
         .frame(width: 96, height: 96))
     trayRenderer.scale = 1
-    guard let tray = trayRenderer.uiImage, let trayData = tray.pngData() else { return false }
+    guard let tray = trayRenderer.uiImage, let trayData = tray.pngData(),
+          trayData.count < 50_000 else { return false }
     let pack: [String: Any] = [
-        "identifier": "mushafi-\(surahName)-\(number)",
+        "identifier": "mushafi-\(number)-\(Int(Date().timeIntervalSince1970))",
         "name": "مصحفي",
         "publisher": "7md",
         "tray_image": trayData.base64EncodedString(),
         "publisher_website": "",
         "privacy_policy_website": "",
         "license_agreement_website": "",
-        "stickers": [[
-            "image_data": stickerData.base64EncodedString(),
-            "emojis": ["📖"]
-        ]]
+        "stickers": stickers
     ]
     guard let json = try? JSONSerialization.data(withJSONObject: pack) else { return false }
     UIPasteboard.general.setItems(
@@ -553,6 +586,69 @@ func sendWhatsAppSticker(surahName: String, text: String, number: Int) -> Bool {
           UIApplication.shared.canOpenURL(url) else { return false }
     UIApplication.shared.open(url)
     return true
+}
+
+
+struct ExportAyahSheet: View {
+    var surahName: String
+    var verse: Verse
+    @State private var colorIndex = 0
+    @State private var shareImage: UIImage? = nil
+    @State private var exportVerse: Verse? = nil
+    @Environment(\.dismiss) var dismiss
+    var theme: Color { exportColors[colorIndex].1 }
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    AyahCardView(surahName: surahName, ayahText: verse.text,
+                                 ayahNumber: verse.id, sticker: false, theme: theme)
+                        .scaleEffect(0.62).frame(width: 335, height: 335)
+                        .clipShape(RoundedRectangle(cornerRadius: 24))
+                    Text("اختر لون التصدير: \(exportColors[colorIndex].0)")
+                        .font(.headline)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 14) {
+                        ForEach(Array(exportColors.enumerated()), id: \.offset) { idx, item in
+                            Button { colorIndex = idx } label: {
+                                Circle().fill(item.1).frame(width: 46, height: 46)
+                                    .overlay(Circle().stroke(
+                                        colorIndex == idx ? gold : Color.gray.opacity(0.3),
+                                        lineWidth: colorIndex == idx ? 4 : 1))
+                            }
+                        }
+                    }.padding(.horizontal)
+                    Button {
+                        shareImage = renderAyahImage(surahName: surahName, text: verse.text,
+                                                     number: verse.id, sticker: false, theme: theme)
+                    } label: {
+                        Label("تصدير كبطاقة صورة", systemImage: "photo.fill")
+                            .font(.headline).frame(maxWidth: .infinity).padding()
+                            .background(emerald, in: RoundedRectangle(cornerRadius: 18))
+                            .foregroundColor(.white)
+                    }
+                    Button {
+                        let ok = sendWhatsAppSticker(surahName: surahName, text: verse.text,
+                                                     number: verse.id, theme: theme)
+                        if ok { dismiss() }
+                    } label: {
+                        Label("إضافة كملصق واتساب بخلفية مفرغة", systemImage: "face.smiling.fill")
+                            .font(.headline).frame(maxWidth: .infinity).padding()
+                            .background(gold.opacity(0.2), in: RoundedRectangle(cornerRadius: 18))
+                            .foregroundColor(gold)
+                    }
+                    Text("7md").font(.caption).foregroundColor(.secondary)
+                }.padding()
+            }
+            .navigationTitle("تصدير الآية")
+            .toolbar { ToolbarItem(placement: .topBarLeading) {
+                Button("إغلاق") { dismiss() }
+            } }
+            .sheet(isPresented: Binding(get: { shareImage != nil },
+                                         set: { if !$0 { shareImage = nil } })) {
+                if let img = shareImage { ImageShareSheet(image: img) }
+            }
+        }
+    }
 }
 
 struct ImageShareSheet: UIViewControllerRepresentable {

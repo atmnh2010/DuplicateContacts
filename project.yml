@@ -25,16 +25,16 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: مصحفي
-        CFBundleShortVersionString: "1.5"
-        CFBundleVersion: "7"
+        CFBundleShortVersionString: "1.6"
+        CFBundleVersion: "8"
         LSApplicationQueriesSchemes: ["whatsapp"]
         UILaunchScreen:
           UIColorName: AccentColor
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ahmed.mushaf
-        MARKETING_VERSION: "1.5"
-        CURRENT_PROJECT_VERSION: "7"
+        MARKETING_VERSION: "1.6"
+        CURRENT_PROJECT_VERSION: "8"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: "NO"
